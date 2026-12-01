@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  activeSearches,
+  FLIP_SEARCHES_ENABLED,
   getSearchTerm,
   pickAuctionSearch,
   REPAIR_SEARCH_TERMS,
+  RETIRED_CATEGORIES,
   SEARCH_TERMS,
 } from "../src/index.js";
 
@@ -22,7 +25,7 @@ test("broken-item searches use only the broad term plus proven model terms", () 
 
 test("working-item searches keep model terms that work there and drop dead ones", () => {
   const flipTerms = Object.values(SEARCH_TERMS).flat();
-  for (const kept of ["canon eos", "sony wh-1000xm", "nintendo switch", "ti-84 plus ce"]) {
+  for (const kept of ["canon eos", "sony wh-1000xm", "nintendo switch"]) {
     assert.ok(flipTerms.includes(kept), kept);
   }
   for (const dead of ["switch lite", "nintendo 3ds", "sonos", "soundbar", "benq projector"]) {
@@ -49,8 +52,19 @@ test("low-yield auction categories run on one turn in three; the rest every turn
   }
   assert.equal(runs.Cameras, rounds);
   assert.equal(runs["Game Consoles"], rounds);
-  assert.equal(runs["Graphing Calculators"], rounds / 3);
   assert.equal(runs.Projectors, rounds / 3);
   assert.equal(runs["Premium Audio"], rounds / 3);
   assert.equal(pickAuctionSearch([], 5), null);
+});
+
+test("calculators are no longer searched and working-item flip searches are off", () => {
+  assert.ok(RETIRED_CATEGORIES.has("Graphing Calculators"));
+  assert.ok(!("Graphing Calculators" in SEARCH_TERMS));
+  assert.ok(!("Graphing Calculators" in REPAIR_SEARCH_TERMS));
+  // The searches table may still have the old row until /setup-v2 runs.
+  const table = [{ id: 101, profile_key: "Business Laptops" }, { id: 107, profile_key: "Graphing Calculators" },
+    { id: 109, name: "Cameras" }];
+  assert.deepEqual(activeSearches(table).map((s) => s.id), [101, 109]);
+  assert.equal(FLIP_SEARCHES_ENABLED, false);
+  assert.deepEqual(REPAIR_SEARCH_TERMS.Cameras, ["camera"]);
 });

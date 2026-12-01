@@ -501,6 +501,10 @@ function isAuthorized(request, env) {
 // scanEveryMinutes matches search frequency to how often new listings
 // appear: a category with a few fresh listings per 12 hours loses nothing
 // when searched every half hour, and the saved calls go to enrichment.
+const LAPTOP_FAMILY_WORDS =
+  "laptop|notebook|thinkpad|latitude|inspiron|vostro|precision|xps|alienware|elitebook|probook|zbook|pavilion|envy|spectre|omen|victus|macbook|ideapad|yoga|legion|aspire|swift|nitro|predator|vivobook|zenbook|rog|tuf|zephyrus|galaxy book\\d?|surface";
+const LAPTOP_TITLE = new RegExp(`\\b(${LAPTOP_FAMILY_WORDS})\\b`, "i");
+
 const CATEGORY_PROFILES = {
   "Business Laptops": {
     ebayCategoryId: "175672",
@@ -510,8 +514,10 @@ const CATEGORY_PROFILES = {
     flipMaxPrice: 400,
     // Under the $50 budget almost no laptop is worth fixing, so search less.
     scanEveryMinutes: 15,
-    requiredTitle:
-      /\b(laptop|notebook|thinkpad|latitude|elitebook|probook|macbook|ideapad|vivobook|zenbook|surface)\b/i,
+    // Consumer and gaming families count too: "Acer Aspire 5 ... No SSD"
+    // and "HP Pavilion Gaming i5-9300H" were rejected as not laptops.
+    // Chromebooks stay out (low resale).
+    requiredTitle: LAPTOP_TITLE,
   },
   "Game Consoles": {
     ebayCategoryId: "139971",
@@ -540,7 +546,9 @@ const CATEGORY_PROFILES = {
     outboundShipping: 10,
     localResaleRate: 0.85,
     flipMaxPrice: 200,
-    scanEveryMinutes: 10,
+    // 3,200 searches in two weeks found no WATCH; every 30 minutes still
+    // sees every new broken pair (0.36 new per call at 10 minutes).
+    scanEveryMinutes: 30,
     requiredTitle:
       /\b(headphones?|headset|wh-?1000xm\d|quietcomfort|qc\s?(?:35|45|ultra)|airpods max|beats (?:studio|solo))\b/i,
   },
@@ -580,7 +588,6 @@ const CATEGORY_PROFILES = {
 const V2_SEARCHES = [
   [101, "Business Laptops", "laptop", "175672", 300],
   [103, "Game Consoles", "console", "139971", 250],
-  [107, "Graphing Calculators", "ti-84", "9972", 90],
   [108, "Headphones", "headphones", "112529", 200],
   [105, "Premium Audio", "speaker", "111694", 180],
   [104, "Projectors", "projector", "22610", 180],
@@ -599,7 +606,6 @@ const V2_SEARCHES = [
 const SEARCH_TERMS = {
   "Business Laptops": ["laptop", "macbook", "thinkpad", "surface laptop"],
   "Game Consoles": ["console", "nintendo switch", "nintendo ds", "game boy", "psp"],
-  "Graphing Calculators": ["ti-84 plus ce", "ti-84 plus", "ti-nspire cx", "graphing calculator"],
   Headphones: ["headphones", "sony wh-1000xm", "bose quietcomfort", "airpods max"],
   "Premium Audio": ["speaker", "soundlink"],
   Projectors: ["projector", "epson projector"],
@@ -615,16 +621,16 @@ const SEARCH_TERMS = {
 const REPAIR_SEARCH_TERMS = {
   "Business Laptops": ["laptop", "thinkpad"],
   "Game Consoles": ["console", "nintendo ds", "game boy"],
-  "Graphing Calculators": ["graphing calculator"],
   Headphones: ["headphones"],
   "Premium Audio": ["speaker"],
   Projectors: ["projector"],
-  Cameras: ["camera", "nikon camera"],
+  // "nikon camera" found 0.15 new listings per call that "camera" (same
+  // eBay category) had not, so it is dropped.
+  Cameras: ["camera"],
 };
 // Whole-category auction searches for these categories found 0.14-0.2 new
 // listings per call, so they run on one turn in three.
 const AUCTION_EVERY_TURNS = {
-  "Graphing Calculators": 3,
   "Premium Audio": 3,
   Projectors: 3,
 };
@@ -654,7 +660,9 @@ const FRESH_LISTING_HOURS = 12;
 // max bid can be placed any time before the end.
 const AUCTION_WINDOW_HOURS = 12;
 const AUCTION_MIN_MINUTES_LEFT = 10;
-const AUCTION_LISTINGS_PER_SEARCH = 40;
+// Laptop auction searches hit 40 regularly (76 results a call); camera ones
+// return the whole window (about 33), so a higher cap loses nothing.
+const AUCTION_LISTINGS_PER_SEARCH = 80;
 // Best Offer: fixed-price listings that accept offers may ask up to 1.4x the
 // budget, since the seller may take less. They are judged at the most BagSpec
 // would offer, and can only be a BUY when that offer is at least 75% of the
@@ -662,8 +670,20 @@ const AUCTION_LISTINGS_PER_SEARCH = 40;
 // to keep Browse API calls down.
 const BEST_OFFER_BUDGET_MULTIPLIER = 1.4;
 const BEST_OFFER_MIN_SHARE_OF_ASKING = OFFER_FLOOR_SHARE;
-const BEST_OFFER_SEARCH_EVERY_CYCLES = 2;
+// Every cycle since Dec 2026: Best Offer searches find 2.5-6.6 new listings
+// per call (camera, headphones), and the calls the flip searches used are free.
+const BEST_OFFER_SEARCH_EVERY_CYCLES = 1;
 export const FLIP_SEARCH_EVERY_CYCLES = 3;
+// Working-item flip searches are off. Nov 17 - Dec 1 2026 they used about a
+// third of all eBay calls (about 1,670 a day) for 0 WATCH: BagSpec sees a
+// working Buy It Now listing about 3.5 hours after it is posted, when the
+// underpriced ones are long sold, and at the "too cheap to be real" floor
+// the profit math cannot reach WATCH anyway. Set to true to bring them back.
+export const FLIP_SEARCHES_ENABLED = false;
+// Categories no longer searched. Their saved listings and history stay.
+// The owner wants desirable electronics, and calculators found 1 listing
+// with $25+ estimated profit in 1,104 analyzed (average resale $29).
+export const RETIRED_CATEGORIES = new Set(["Graphing Calculators"]);
 // Daily cap on Claude BUY checks (about 1-3 cents each with claude-sonnet-5-5).
 // Override with the CLAUDE_DAILY_CALL_LIMIT variable.
 // Verification panels a day (each is 3-4 Sonnet calls, about 4-5 cents).
@@ -888,6 +908,13 @@ function getModelPriceRejectReason(title, category, buyCost) {
 
 export { REPAIR_SEARCH_TERMS, SEARCH_TERMS };
 
+// The searches table may still hold retired categories until /setup-v2 is
+// run again, so they are dropped here.
+export function activeSearches(searches) {
+  return (searches || []).filter((search) =>
+    !RETIRED_CATEGORIES.has(search.profile_key || search.category || search.name));
+}
+
 // The auction search for this cycle, rotating through categories, or null
 // when it is a low-yield category's skipped turn.
 export function pickAuctionSearch(searches, scanSlot) {
@@ -962,7 +989,7 @@ export function getUnverifiedConsoleReason(listing, details = {}) {
   const forParts = /\b(?:for parts|parts or repair|not working|read description|as[- ]is)\b/.test(text) ||
     /\bparts\b/i.test(listing.condition || "");
   if (!forParts) return null;
-  if (/\b(?:ylod|r\s?lod|yellow light of death|red light of death|overheats?|shuts? off|turns? off|freezes?)\b/.test(text))
+  if (/\b(?:ylod|r\s?lod|blod|yellow light of death|red light of death|blue light of death|red ring|rest mode error|overheats?|shuts? off|turns? off|freezes?)\b/.test(text))
     return "Seller reports a console fault beyond a missing drive";
   const negative = /\b(?:not tested|untested|unable to test)\b/.test(text) || /\b(?:does not|doesn't|will not|won't|cannot|can't|fails to|no)\s+(?:fully\s+)?(?:boot|power|turn on|start|work)\b/.test(text);
   // Broken Nintendo handhelds are usually listed "for parts" for a cracked
@@ -970,6 +997,16 @@ export function getUnverifiedConsoleReason(listing, details = {}) {
   // rule rejected ~390 consoles a week, so a handheld with a stated, simple
   // fault passes as long as the seller doesn't say it won't power on.
   if (isHandheldTitle(listing.title) && !negative && getStatedHandheldFault(text)) return null;
+  // "Powers On - Does Not Read" names the fault: a disc drive, a priced
+  // repair. Rejecting these lost GameCubes and PS2s at $60-70.
+  // A power light is not proof, nor is "powers on? no"; no video or a bad
+  // HDMI port is a board fault, not the drive.
+  const powersOn = /(?<!light\s)\b(?:powers?|turns?) on\b(?!\s*(?:\?|:|-?\s*no\b))/.test(text);
+  const displayFault = /\bno (?:video|picture|display|signal|image|output)\b|\bblack screen\b|\bhdmi\b/.test(text);
+  if (!negative && powersOn && !displayFault &&
+      /\b(?:does not|doesn't|won't|will not|not|no|cannot|can't)\s+(?:read|reading|load|loading)\s*(?:dis[ck]s?|games?|ps[12] (?:or ps[12] )?dis[ck]s?)?\b|\bdis[ck] (?:drive|reader|tray) (?:not working|broken|bad|issue|doesn't work)\b/.test(text)) {
+    return null;
+  }
   const boots = /\b(?:boots? (?:to|into) (?:the )?(?:menu|dashboard|xmb|recovery|system software)|powers? on (?:to|and) |turns? on (?:to|and) |tested (?:and )?working|plays? (?:ps[123] )?games?|displays? (?:the )?(?:menu|dashboard|install screen))\b/.test(text);
   if (!boots || negative)
     return "For-parts console has no clear seller proof of booting; missing storage may not be the only fault";
@@ -1328,6 +1365,20 @@ export function getAccessoryRejectReason(title) {
   return null;
 }
 
+const HEADPHONE_PART =
+  /\b(?:replacement\s+)?(?:ear\s?pads?|ear\s?cushions?|headband (?:cover|cushion)|carrying case)\b/i;
+export function isHeadphoneAccessoryTitle(title) {
+  const text = String(title || "").toLowerCase();
+  // "Needs earpads" names a repair, not what is for sale.
+  const withoutRepairs = text.replace(/\b(?:needs?|requires?|missing|no|worn|torn|peeling|cracked)\s+(?:new\s+)?(?:ear\s?pads?|ear\s?cushions?|headband(?: cushion| cover)?)\b/g, " ");
+  const device = stripIncludedExtras(withoutRepairs);
+  if (!HEADPHONE_PART.test(device)) return false;
+  // "Ear Pads for Bose QC35 Headphones": the part comes before "for".
+  const forAt = device.search(/\b(?:for|compatible with|fits)\b/);
+  if (forAt > 0 && HEADPHONE_PART.test(device.slice(0, forAt))) return true;
+  return /\bonly\b/.test(device) || !/\b(?:headphones?|headset)\b/.test(device);
+}
+
 export function getCategoryRejectReason(title, category) {
   const text = String(title || "").toLowerCase();
   const profile = getCategoryProfile(category);
@@ -1346,6 +1397,27 @@ export function getCategoryRejectReason(title, category) {
       {
         pattern: /\b(?:i[357])[- ]?[1-6]\d{3}[a-z]{0,2}\b/i,
         reason: "Pre-7th-generation Intel laptop is below the target value floor",
+      },
+      {
+        // Consumer families brought in 2005-2014 machines: "HP Pavilion
+        // ZD7260US Pentium 4", "Pavilion AMD Turion X2", "Inspiron i5 4th Gen".
+        // ("X1 Carbon 6th Gen" names the model generation, so a bare
+        // "6th gen" is not enough.)
+        pattern: /\b(?:pentium|celeron|turion|centrino|athlon|amd vision|a[4-9]-\d{4}[a-z]?|pavilion dv\d)\b|\bi[357]\s+[1-6](?:st|nd|rd|th)\s+gen|\b[1-6](?:st|nd|rd|th)\s+gen(?:eration)?\s+(?:intel|core)\b/i,
+        reason: "Laptop platform is too old for the target resale market",
+      },
+      {
+        // "Lenovo Legion 5 Bottom Case Cover", "ASUS ROG Strix G15 Motherboard".
+        test: (text) =>
+          /\b(?:motherboard|mainboard|logic board|palm ?rest|bottom (?:case|cover)|base cover|lcd (?:back )?cover|back cover|hinge cover|top cover|keyboard (?:only|replacement)|screen assembly)\b/.test(text) &&
+          !/\b(?:laptop|notebook|no (?:ssd|hdd|ram|storage|hard drive)|boots?|powers? on|bios|cracked screen)\b/.test(text),
+        reason: "Laptop part rather than a complete laptop",
+      },
+      {
+        // The wider family list ("precision", "omen", "envy", "legion")
+        // also names desktops, printers and handhelds.
+        pattern: /\b(?:desktop|tower|all[- ]in[- ]one|aio|printer|sff|small form factor|mini pc|rog ally|legion go|steam deck)\b/i,
+        reason: "Not a laptop (desktop, printer or handheld)",
       },
     ],
     "Game Consoles": [
@@ -1388,8 +1460,9 @@ export function getCategoryRejectReason(title, category) {
     ],
     Headphones: [
       {
-        pattern:
-          /\b(?:replacement\s+)?(?:ear\s?pads?|ear\s?cushions?|headband (?:cover|cushion)|carrying case)\b/i,
+        // "Bose Headphones 700 ... Needs Earpads" and "QC35 II w/ Carrying
+        // Case" are complete headphones; "Ear Pads for WH-1000XM4" is not.
+        test: isHeadphoneAccessoryTitle,
         reason: "Headphone part or accessory rather than complete headphones",
       },
       {
@@ -1716,12 +1789,13 @@ async function scanListings(env) {
 
     runId = runResult.meta.last_row_id;
 
-    const { results: searches } = await env.DB.prepare(`
+    const { results: allSearches } = await env.DB.prepare(`
       SELECT *
       FROM searches
       WHERE enabled = 1
       ORDER BY id
     `).all();
+    const searches = activeSearches(allSearches);
 
     const accessToken = await getEbayToken(env);
 
@@ -1762,7 +1836,7 @@ async function scanListings(env) {
     // averaged $93 all-in against $87 asked for comparables), so they almost
     // never clear fees; the saved calls go to repairs.
     if (searches.length) {
-      const flip = pickFlipSearch(searches, scanSlot);
+      const flip = FLIP_SEARCHES_ENABLED ? pickFlipSearch(searches, scanSlot) : null;
       if (flip) searchTasks.push({ ...flip, dealType: "flip" });
       // One broken-item auction search per cycle for auctions ending soon,
       // where cheap deals happen. Offset so it rotates apart from flips.
@@ -3464,6 +3538,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   }
 
   const accessoryReason =
+    (RETIRED_CATEGORIES.has(listing.category) ? `${listing.category} are no longer scanned` : null) ||
     getAccessoryRejectReason(listing.title) ||
     getCategoryRejectReason(listing.title, listing.category);
 
@@ -3842,6 +3917,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     !comps.lowConfidence &&
     comps.count >= 3 &&
     offerHasRoom &&
+    // An auction already bid past the most it is worth is not a deal.
+    auctionHasRoom &&
     estimatedProfit >= thresholds.watchProfit &&
     roiPercent >= thresholds.watchRoi &&
     successProbability >= 60
@@ -5051,8 +5128,7 @@ export function selectComparables(itemSummaries, {
 
   const categoryPatterns = {
     laptops: /\b(laptop|notebook|2-in-1|ultrabook|chromebook|pc)\b/i,
-    "business laptops":
-      /\b(laptop|notebook|2-in-1|ultrabook|thinkpad|latitude|elitebook|probook|macbook|ideapad|vivobook|zenbook)\b/i,
+    "business laptops": new RegExp(`\\b(${LAPTOP_FAMILY_WORDS}|2-in-1|ultrabook)\\b`, "i"),
     "mini pcs":
       /\b(mini\s*pc|mini computer|nuc|optiplex micro|prodesk mini|elitedesk mini|thinkcentre tiny)\b/i,
     "game consoles": /\b(console|system|playstation|xbox|nintendo|switch|game boy|psp|genesis)\b/i,
