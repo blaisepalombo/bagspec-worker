@@ -89,3 +89,30 @@ test("desktops, printers and handhelds are not laptops", () => {
   }
   assert.equal(getCategoryRejectReason("Samsung Galaxy Book2 Pro 360 i7 for parts", "Business Laptops"), null);
 });
+
+// Cases the deal-impact review found.
+test("old consumer laptops and bare laptop parts are rejected", () => {
+  for (const title of [
+    "HP Pavilion ZD7260US Intel Pentium 4 No RAM",
+    "HP Pavilion AMD Turion X2 No RAM No HDD",
+    "Dell Inspiron 15 5000 Intel Core i5 4th Gen. No HDD",
+    "Lenovo Legion 5 Bottom Case Cover",
+    "ASUS ROG Strix G15 Motherboard i7-10750H",
+  ]) {
+    assert.ok(getCategoryRejectReason(title, "Business Laptops"), title);
+  }
+  for (const title of [
+    "Lenovo ThinkPad X1 Carbon 6th Gen i7-8650U No SSD",
+    "Dell XPS 13 9360 i5-7200U no HD",
+    "HP Pavilion x360 14 i5-8250U needs battery",
+    "Acer Aspire 5 laptop cracked screen and bottom case",
+  ]) {
+    assert.equal(getCategoryRejectReason(title, "Business Laptops"), null, title);
+  }
+});
+
+test("blue light, red ring and rest mode consoles are hard faults", () => {
+  assert.match(consoleCheck("PS4 Pro For Parts Powers On Blue Light Of Death Not Loading"), /fault beyond/);
+  assert.match(consoleCheck("PS5 Disc for parts Powers on Does Not Read Discs Rest Mode Error"), /fault beyond/);
+  assert.match(consoleCheck("Xbox 360 for parts powers on red ring"), /fault beyond/);
+});

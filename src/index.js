@@ -670,7 +670,9 @@ const AUCTION_LISTINGS_PER_SEARCH = 80;
 // to keep Browse API calls down.
 const BEST_OFFER_BUDGET_MULTIPLIER = 1.4;
 const BEST_OFFER_MIN_SHARE_OF_ASKING = OFFER_FLOOR_SHARE;
-const BEST_OFFER_SEARCH_EVERY_CYCLES = 2;
+// Every cycle since Dec 2026: Best Offer searches find 2.5-6.6 new listings
+// per call (camera, headphones), and the calls the flip searches used are free.
+const BEST_OFFER_SEARCH_EVERY_CYCLES = 1;
 export const FLIP_SEARCH_EVERY_CYCLES = 3;
 // Working-item flip searches are off. Nov 17 - Dec 1 2026 they used about a
 // third of all eBay calls (about 1,670 a day) for 0 WATCH: BagSpec sees a
@@ -987,7 +989,7 @@ export function getUnverifiedConsoleReason(listing, details = {}) {
   const forParts = /\b(?:for parts|parts or repair|not working|read description|as[- ]is)\b/.test(text) ||
     /\bparts\b/i.test(listing.condition || "");
   if (!forParts) return null;
-  if (/\b(?:ylod|r\s?lod|yellow light of death|red light of death|overheats?|shuts? off|turns? off|freezes?)\b/.test(text))
+  if (/\b(?:ylod|r\s?lod|blod|yellow light of death|red light of death|blue light of death|red ring|rest mode error|overheats?|shuts? off|turns? off|freezes?)\b/.test(text))
     return "Seller reports a console fault beyond a missing drive";
   const negative = /\b(?:not tested|untested|unable to test)\b/.test(text) || /\b(?:does not|doesn't|will not|won't|cannot|can't|fails to|no)\s+(?:fully\s+)?(?:boot|power|turn on|start|work)\b/.test(text);
   // Broken Nintendo handhelds are usually listed "for parts" for a cracked
@@ -1395,6 +1397,21 @@ export function getCategoryRejectReason(title, category) {
       {
         pattern: /\b(?:i[357])[- ]?[1-6]\d{3}[a-z]{0,2}\b/i,
         reason: "Pre-7th-generation Intel laptop is below the target value floor",
+      },
+      {
+        // Consumer families brought in 2005-2014 machines: "HP Pavilion
+        // ZD7260US Pentium 4", "Pavilion AMD Turion X2", "Inspiron i5 4th Gen".
+        // ("X1 Carbon 6th Gen" names the model generation, so a bare
+        // "6th gen" is not enough.)
+        pattern: /\b(?:pentium|celeron|turion|centrino|athlon|amd vision|a[4-9]-\d{4}[a-z]?|pavilion dv\d)\b|\bi[357]\s+[1-6](?:st|nd|rd|th)\s+gen|\b[1-6](?:st|nd|rd|th)\s+gen(?:eration)?\s+(?:intel|core)\b/i,
+        reason: "Laptop platform is too old for the target resale market",
+      },
+      {
+        // "Lenovo Legion 5 Bottom Case Cover", "ASUS ROG Strix G15 Motherboard".
+        test: (text) =>
+          /\b(?:motherboard|mainboard|logic board|palm ?rest|bottom (?:case|cover)|base cover|lcd (?:back )?cover|back cover|hinge cover|top cover|keyboard (?:only|replacement)|screen assembly)\b/.test(text) &&
+          !/\b(?:laptop|notebook|no (?:ssd|hdd|ram|storage|hard drive)|boots?|powers? on|bios|cracked screen)\b/.test(text),
+        reason: "Laptop part rather than a complete laptop",
       },
       {
         // The wider family list ("precision", "omen", "envy", "legion")
