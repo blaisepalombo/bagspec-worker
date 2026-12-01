@@ -56,3 +56,36 @@ test("consoles without proof of power, or with worse faults, are still rejected"
   assert.match(consoleCheck("Xbox 360 for parts", "Powers on but does not power on reliably, won't turn on most days"), /no clear seller proof/);
   assert.match(consoleCheck("PS3 Slim for parts powers on then YLOD", "Powers on, yellow light of death"), /fault beyond a missing drive/);
 });
+
+// Cases the correctness review found on the first draft.
+test("headphone parts named 'for ... headphones' are still accessories", () => {
+  for (const title of [
+    "Carrying Case for Sony WH-1000XM4 Headphones",
+    "Replacement Ear Pads for Bose QC35 headphones",
+    "Earpads Cushions for Bose QuietComfort 35 II Headphones",
+    "Hard Carrying Case for Bose Headphones",
+  ]) {
+    assert.equal(isHeadphoneAccessoryTitle(title), true, title);
+  }
+});
+
+test("the disc-drive exception needs real power and a picture", () => {
+  for (const description of [
+    "Powers on? No. Won't read discs.",
+    "powers on but no video, won't read discs",
+    "Turns on then no picture. not loading games",
+    "power light turns on, no video, disc not read",
+    "powers on. no reading. also hdmi port broken",
+    "Powers on - no. Does not read",
+  ]) {
+    assert.match(consoleCheck("Sony PS2 for parts", description), /no clear seller proof/, description);
+  }
+});
+
+test("desktops, printers and handhelds are not laptops", () => {
+  for (const title of ["HP Envy 6055 All-in-One Printer", "Dell Precision 3630 Tower", "HP Omen 25L Desktop",
+    "Acer Aspire TC desktop", "Asus ROG Ally Z1", "Lenovo Legion Go handheld"]) {
+    assert.ok(getCategoryRejectReason(title, "Business Laptops"), title);
+  }
+  assert.equal(getCategoryRejectReason("Samsung Galaxy Book2 Pro 360 i7 for parts", "Business Laptops"), null);
+});

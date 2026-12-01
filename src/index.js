@@ -502,7 +502,7 @@ function isAuthorized(request, env) {
 // appear: a category with a few fresh listings per 12 hours loses nothing
 // when searched every half hour, and the saved calls go to enrichment.
 const LAPTOP_FAMILY_WORDS =
-  "laptop|notebook|thinkpad|latitude|inspiron|vostro|precision|xps|alienware|elitebook|probook|zbook|pavilion|envy|spectre|omen|victus|macbook|ideapad|yoga|legion|aspire|swift|nitro|predator|vivobook|zenbook|rog|tuf|zephyrus|galaxy book|surface";
+  "laptop|notebook|thinkpad|latitude|inspiron|vostro|precision|xps|alienware|elitebook|probook|zbook|pavilion|envy|spectre|omen|victus|macbook|ideapad|yoga|legion|aspire|swift|nitro|predator|vivobook|zenbook|rog|tuf|zephyrus|galaxy book\\d?|surface";
 const LAPTOP_TITLE = new RegExp(`\\b(${LAPTOP_FAMILY_WORDS})\\b`, "i");
 
 const CATEGORY_PROFILES = {
@@ -997,7 +997,11 @@ export function getUnverifiedConsoleReason(listing, details = {}) {
   if (isHandheldTitle(listing.title) && !negative && getStatedHandheldFault(text)) return null;
   // "Powers On - Does Not Read" names the fault: a disc drive, a priced
   // repair. Rejecting these lost GameCubes and PS2s at $60-70.
-  if (!negative && /\b(?:powers?|turns?) on\b/.test(text) &&
+  // A power light is not proof, nor is "powers on? no"; no video or a bad
+  // HDMI port is a board fault, not the drive.
+  const powersOn = /(?<!light\s)\b(?:powers?|turns?) on\b(?!\s*(?:\?|:|-?\s*no\b))/.test(text);
+  const displayFault = /\bno (?:video|picture|display|signal|image|output)\b|\bblack screen\b|\bhdmi\b/.test(text);
+  if (!negative && powersOn && !displayFault &&
       /\b(?:does not|doesn't|won't|will not|not|no|cannot|can't)\s+(?:read|reading|load|loading)\s*(?:dis[ck]s?|games?|ps[12] (?:or ps[12] )?dis[ck]s?)?\b|\bdis[ck] (?:drive|reader|tray) (?:not working|broken|bad|issue|doesn't work)\b/.test(text)) {
     return null;
   }
@@ -1367,6 +1371,9 @@ export function isHeadphoneAccessoryTitle(title) {
   const withoutRepairs = text.replace(/\b(?:needs?|requires?|missing|no|worn|torn|peeling|cracked)\s+(?:new\s+)?(?:ear\s?pads?|ear\s?cushions?|headband(?: cushion| cover)?)\b/g, " ");
   const device = stripIncludedExtras(withoutRepairs);
   if (!HEADPHONE_PART.test(device)) return false;
+  // "Ear Pads for Bose QC35 Headphones": the part comes before "for".
+  const forAt = device.search(/\b(?:for|compatible with|fits)\b/);
+  if (forAt > 0 && HEADPHONE_PART.test(device.slice(0, forAt))) return true;
   return /\bonly\b/.test(device) || !/\b(?:headphones?|headset)\b/.test(device);
 }
 
@@ -1388,6 +1395,12 @@ export function getCategoryRejectReason(title, category) {
       {
         pattern: /\b(?:i[357])[- ]?[1-6]\d{3}[a-z]{0,2}\b/i,
         reason: "Pre-7th-generation Intel laptop is below the target value floor",
+      },
+      {
+        // The wider family list ("precision", "omen", "envy", "legion")
+        // also names desktops, printers and handhelds.
+        pattern: /\b(?:desktop|tower|all[- ]in[- ]one|aio|printer|sff|small form factor|mini pc|rog ally|legion go|steam deck)\b/i,
+        reason: "Not a laptop (desktop, printer or handheld)",
       },
     ],
     "Game Consoles": [
@@ -3508,6 +3521,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   }
 
   const accessoryReason =
+    (RETIRED_CATEGORIES.has(listing.category) ? `${listing.category} are no longer scanned` : null) ||
     getAccessoryRejectReason(listing.title) ||
     getCategoryRejectReason(listing.title, listing.category);
 
