@@ -19,15 +19,14 @@ import {
   startEbayConnect,
 } from "./ebay-account.js";
 import { maybePruneOldData } from "./maintenance.js";
+import { photoUrls, runVerificationPanel } from "./panel.js";
 import { dealNotification, handleDeviceRequest, notifyDevices, pushConfigured, sendWatchAlerts } from "./push.js";
 import {
   CLAUDE_MODEL,
   CLAUDE_SCREEN_MODEL,
   createClaudeClient,
   estimateCostUsd,
-  passVerdict,
   screenRepairWithClaude,
-  verifyDealWithClaude,
 } from "./claude.js";
 
 export default {
@@ -659,7 +658,8 @@ const BEST_OFFER_SEARCH_EVERY_CYCLES = 2;
 export const FLIP_SEARCH_EVERY_CYCLES = 3;
 // Daily cap on Claude BUY checks (about 1-3 cents each with claude-sonnet-5-5).
 // Override with the CLAUDE_DAILY_CALL_LIMIT variable.
-const DAILY_VERIFICATION_LIMIT = 10;
+// Verification panels a day (each is 3-4 Sonnet calls, about 4-5 cents).
+const DAILY_VERIFICATION_LIMIT = 30;
 const DEFAULT_CLAUDE_MONTHLY_BUDGET_USD = 10;
 // Most the owner will spend on one item, all-in (price + shipping + tax).
 // Override with BUY_BUDGET_USD.
@@ -1296,6 +1296,18 @@ export function getAccessoryRejectReason(title) {
       pattern:
         /\b(?:chassis|housing|palm ?rest|logic board|motherboard|mainboard)(?:\s+only)?\s*$/,
       reason: "Empty chassis or board rather than a complete device",
+    },
+    {
+      // "Nikon COOLPIX S9900 ... cords & manual only" has no camera.
+      pattern:
+        /\b(?:cords?|cables?|manuals?|chargers?|batter(?:y|ies)|box|case|strap|lens caps?|accessories|paperwork)\b(?:\s*(?:,|&|and|\+|\/)\s*(?:cords?|cables?|manuals?|chargers?|batter(?:y|ies)|box|case|strap|lens caps?|accessories|paperwork))*\s+only\b/,
+      reason: "Accessories only, not the device",
+    },
+    {
+      // One earbud or one side is worth a fraction of the set it is priced against.
+      pattern:
+        /\b(?:(?:left|right|l|r)(?:\s+side)?\s+(?:earbud|ear ?bud|airpod|earphone|ear piece|earpiece|bud|joy-?con)s?|(?:earbud|airpod|joy-?con)\s+(?:left|right)(?:\s+side)?(?:\s+only)?|single\s+(?:earbud|airpod|bud|joy-?con)|replacement\s+(?:earbud|airpod|bud))\b/,
+      reason: "A single earbud or side, not the complete set",
     },
   ];
 
@@ -3257,6 +3269,9 @@ async function enrichCandidates(env, limit = 10) {
               }
             : null,
           imageCount: (item.image?.imageUrl ? 1 : 0) + (item.additionalImages || []).length,
+          // The verification panel looks at the first few photos.
+          imageUrls: [item.image?.imageUrl, ...(item.additionalImages || []).map((image) => image?.imageUrl)]
+            .filter(Boolean).slice(0, 6),
         };
 
         return {
@@ -3518,6 +3533,27 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       AND first_seen_at <= datetime(?, '-3 days')
     LIMIT 1
   `).bind(listing.title, listing.seller, listing.id, listing.price, listing.first_seen_at).first();
+  // The same seller listing the same title again (or several units at once)
+  // showed up as two WATCH deals; one is enough.
+  const duplicate = !relisted && listing.seller && await env.DB.prepare(`
+    SELECT 1 FROM listings
+    WHERE title = ? AND seller = ? AND id <> ?
+      AND recommendation IN ('BUY', 'WATCH')
+      AND first_seen_at >= datetime(?, '-14 days')
+    LIMIT 1
+  `).bind(listing.title, listing.seller, listing.id, listing.first_seen_at).first();
+  if (duplicate) {
+    const reason = "Same seller and title as a deal already shown";
+    await env.DB.prepare(`
+      UPDATE listings SET status = 'rejected', analysis_status = 'filtered',
+        deal_score = 0, recommendation = 'PASS', reasoning = ? WHERE id = ?
+    `).bind(reason, listing.id).run();
+    return {
+      status: "Listing rejected before analysis",
+      listing: { title: listing.title, link: listing.item_url, category: listing.category },
+      reason,
+    };
+  }
   if (relisted) {
     const reason = "Relisted at the same or a lower earlier price; it has not sold";
     await env.DB.prepare(`
@@ -3633,7 +3669,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   const referencePartsCost = isFlip
     ? 0
     : getRepairPartsCost(analysis.faultType, listing, repairEvidence);
-  const partsCost = roundMoney(
+  let partsCost = roundMoney(
     Math.max(
       Number(analysis.partsCostLow) || 0,
       Number(analysis.partsCostHigh) || 0,
@@ -3672,7 +3708,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       console.error("Sold evidence lookup failed", error);
     }
   }
-  const ebayResale = roundMoney(
+  let ebayResale = roundMoney(
     modelResale
       ? Math.min(comps.conservativeResale, modelResale.resale)
       : comps.conservativeResale * UNREFERENCED_SOLD_RATE
@@ -3684,7 +3720,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     buyBlockedBy.push("repair type is unconfirmed or has no parts-price reference");
   if (scamCheck.points >= SCAM_BLOCK_POINTS)
     buyBlockedBy.push(`scam warning signs: ${scamCheck.flags.join(", ")}`);
-  const localResale = roundMoney(
+  let localResale = roundMoney(
     ebayResale * getLocalResaleRate(listing.category)
   );
 
@@ -3728,7 +3764,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   const recommendedChannel =
     ebayProfit > localProfit + LOCAL_PREFERENCE_DOLLARS ? "eBay" : "Local";
 
-  const estimatedProfit =
+  let estimatedProfit =
     recommendedChannel === "eBay" ? ebayProfit : localProfit;
   const thresholds = getDecisionThresholds(listing.category, getBuyBudget(env), purchaseCost);
 
@@ -3738,7 +3774,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     packingCost +
     (recommendedChannel === "eBay" ? outboundShipping : 5);
 
-  const roiPercent =
+  let roiPercent =
     investment > 0
       ? roundMoney((estimatedProfit / investment) * 100)
       : 0;
@@ -3768,7 +3804,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // highest bid that still makes the BUY profit and return within budget.
   // A Best Offer listing over budget uses the same math for its max offer.
   const isAuction = listing.deal_type === "auction";
-  const auctionMaxBid = isAuction || offerDeal
+  let auctionMaxBid = isAuction || offerDeal
     ? getAuctionMaxBid({
         netForBuyAndProfit: recommendedChannel === "eBay"
           ? ebayResale - ebayFee - outboundShipping - packingCost - partsCost - riskReserve
@@ -3804,47 +3840,80 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     newStatus = "analyzed";
   }
 
-  if (recommendation === "BUY") {
-    const verificationCalls = await getVerificationCallsToday(env);
+  // Nothing reaches WATCH or BUY without the verification panel. The
+  // math is the first gate; the panel is the second, and it can only lower
+  // a decision, never raise it.
+  let panel = null;
+  if (recommendation === "BUY" || recommendation === "WATCH") {
+    panel = await verifyWithPanel(env, {
+      listing: listingData,
+      photos: photoUrls(savedDetails, listing.image_url),
+      comparables: (comps.comparables || []).slice(0, 10),
+      likelyIssue: analysis.likelyIssue,
+      faultType: analysis.faultType,
+      ebayResale,
+      localResale,
+      localResaleRate: getLocalResaleRate(listing.category),
+      outboundShipping,
+      purchaseCost,
+      partsCost,
+      riskReserve,
+      recommendedChannel,
+      estimatedProfit,
+      soldPriceReference: modelResale
+        ? { price: modelResale.resale, source: modelResale.source || "BagSpec sold-price table" }
+        : null,
+      auction: isAuction
+        ? {
+            currentBid: Number(listing.price || 0),
+            maxBid: auctionMaxBid,
+            bidCount: savedDetails.bidCount ?? null,
+            endsAt: listing.item_end_date,
+          }
+        : null,
+      bestOffer: offerDeal
+        ? { askingPrice: Number(listing.price || 0), maxOffer: auctionMaxBid }
+        : null,
+    }, {
+      ebayResale,
+      ebayProfit,
+      localProfit,
+      localResaleRate: getLocalResaleRate(listing.category),
+      partsCost,
+      investment,
+    }, thresholds, isFlip);
 
-    if (verificationCalls >= getClaudeDailyLimit(env)) {
-      verification = passVerdict(
-        "Daily Claude check limit reached. Kept as WATCH for safety."
-      );
-    } else {
-      verification = await verifyPotentialBuy(env, {
-        listing: listingData,
-        comparables: (comps.comparables || []).slice(0, 10),
-        ebayResale,
-        localResale,
-        localResaleRate: getLocalResaleRate(listing.category),
-        outboundShipping,
-        purchaseCost,
-        partsCost,
-        riskReserve,
-        recommendedChannel,
-        estimatedProfit,
-        soldPriceReference: modelResale
-          ? { price: modelResale.resale, source: modelResale.source || "BagSpec sold-price table" }
-          : null,
-        auction: isAuction
-          ? {
-              currentBid: Number(listing.price || 0),
-              maxBid: auctionMaxBid,
-              bidCount: savedDetails.bidCount ?? null,
-              endsAt: listing.item_end_date,
-            }
-          : null,
-        bestOffer: offerDeal
-          ? { askingPrice: Number(listing.price || 0), maxOffer: auctionMaxBid }
-          : null,
-      }, thresholds.buyProfit);
+    if (panel.decision === "pass") {
+      recommendation = "PASS";
+      newStatus = "rejected";
+    } else if (panel.decision !== "buy") {
+      recommendation = "WATCH";
+      newStatus = "analyzed";
     }
 
-    if (!verification.approved) {
-      recommendation = verification.clearMismatch ? "PASS" : "WATCH";
-      newStatus = verification.clearMismatch ? "rejected" : "analyzed";
+    // Show the panel's realistic numbers, not the first estimate.
+    const priceVote = panel.votes.find((vote) => vote.reviewer === "price" && vote.status === "done");
+    const faultVote = panel.votes.find((vote) => vote.reviewer === "fault" && vote.status === "done");
+    if (priceVote && priceVote.realisticResale < ebayResale) {
+      ebayResale = roundMoney(priceVote.realisticResale);
+      localResale = roundMoney(ebayResale * getLocalResaleRate(listing.category));
     }
+    if (faultVote && faultVote.realisticRepairCost > partsCost) {
+      partsCost = roundMoney(faultVote.realisticRepairCost);
+    }
+    if (panel.adjusted && panel.adjusted.profit < estimatedProfit) {
+      const drop = estimatedProfit - panel.adjusted.profit;
+      estimatedProfit = panel.adjusted.profit;
+      roiPercent = panel.adjusted.roiPercent;
+      if (auctionMaxBid !== null) {
+        auctionMaxBid = roundMoney(Math.max(0, auctionMaxBid - drop / (1 + SALES_TAX_RATE)));
+      }
+    }
+    verification = {
+      reason: panel.reasons.length
+        ? `Panel ${panel.decision.toUpperCase()}: ${panel.reasons.join("; ")}`
+        : "Panel approved: every reviewer agreed.",
+    };
   }
 
   const targetProfit = thresholds.targetProfit;
@@ -3924,7 +3993,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
         ? `${recommendation}: Working resale flip with no planned repair. BagSpec found ${comps.count} valid working comparables and estimated resale at $${ebayResale.toFixed(2)} on eBay or $${localResale.toFixed(2)} locally, producing an estimated ${recommendedChannel} profit of $${estimatedProfit.toFixed(2)} and an ROI of ${roiPercent.toFixed(1)}%.`
       : `${recommendation}: The likely issue is ${analysis.likelyIssue}. Repair difficulty is ${analysis.repairDifficulty}/10, risk is ${repairRisk}/10, and estimated repair success is ${successProbability}%. BagSpec found ${comps.count} valid working comparables and estimated resale at $${ebayResale.toFixed(2)} on eBay or $${localResale.toFixed(2)} locally. Estimated parts cost is $${partsCost.toFixed(2)}, producing an estimated ${recommendedChannel} profit of $${estimatedProfit.toFixed(2)} and an ROI of ${roiPercent.toFixed(1)}%.`;
 
-  const claudeNote = verification ? ` Claude check: ${verification.reason}` : "";
+  const claudeNote = verification ? ` ${verification.reason}` : "";
   const offerNote = !offerDeal
     ? ""
     : offerPlan.realistic && recommendation !== "PASS"
@@ -3933,8 +4002,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
         ? ` Asks $${Number(listing.price || 0).toFixed(2)} with Best Offer, but it only works at $${Math.max(0, auctionMaxBid).toFixed(2)} or less, under ${Math.round(BEST_OFFER_MIN_SHARE_OF_ASKING * 100)}% of the asking price. eBay sellers usually decline offers that low.`
         : "";
   const explanationWithLimits = (
-    recommendation === "WATCH" && buyBlockedBy.length && !verification
-      ? `${finalExplanation} Not eligible for BUY: ${buyBlockedBy.join("; ")}.`
+    recommendation === "WATCH" && buyBlockedBy.length
+      ? `${finalExplanation} Not eligible for BUY: ${buyBlockedBy.join("; ")}.${claudeNote}`
       : analysis.reject && analysis.rejectReason && recommendation === "PASS"
         ? `${finalExplanation} Rejected: ${analysis.rejectReason}.`
         : finalExplanation + claudeNote
@@ -3985,6 +4054,9 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     repairSuccessProbability: successProbability,
     redFlags: analysis.redFlags,
     finalVerification: verification,
+    panel: panel
+      ? { decision: panel.decision, reasons: panel.reasons, votes: panel.votes, costUsd: roundMoney(panel.costUsd || 0) }
+      : null,
     explanation: explanationWithLimits,
     rejectReason: analysis.rejectReason,
   };
@@ -4064,29 +4136,34 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       roiPercent,
       suggestedOffer,
       finalVerification: verification,
+      panel: panel ? { decision: panel.decision, reasons: panel.reasons } : null,
     },
     redFlags: analysis.redFlags,
     explanation: explanationWithLimits,
   };
 }
 
-async function verifyPotentialBuy(env, context, minimumProfit) {
+// Runs the verification panel within the Claude budget and daily cap. When
+// it cannot run, the deal is "unverified": at most WATCH, flagged as such.
+async function verifyWithPanel(env, context, math, thresholds, isFlip) {
+  const unverified = (reason) => ({ decision: "unverified", reasons: [reason], votes: [], costUsd: 0 });
   const client = createClaudeClient(env);
-  if (!client) {
-    return passVerdict("Claude check unavailable: ANTHROPIC_API_KEY is not set. Kept as WATCH.");
-  }
+  if (!client) return unverified("Not verified: ANTHROPIC_API_KEY is not set");
   try {
+    if (await getVerificationCallsToday(env) >= getClaudeDailyLimit(env)) {
+      return unverified("Not verified: the daily verification limit is reached");
+    }
     const budget = await getClaudeBudgetStatus(env);
     if (budget.monthRemaining <= 0) {
-      return passVerdict(`Monthly Claude budget of $${budget.monthlyBudget} is used up. Kept as WATCH.`);
+      return unverified(`Not verified: the monthly Claude budget of $${budget.monthlyBudget} is used up`);
     }
-    // Counted before the call so failed calls still count toward the cap.
+    // Counted before the calls so failed panels still count toward the cap.
     await recordAiUsage(env, "verification_calls");
-    const verdict = await verifyDealWithClaude(client, context, { minimumProfit });
-    await recordClaudeSpend(env, estimateCostUsd(CLAUDE_MODEL, verdict.usage));
-    return verdict;
+    const panel = await runVerificationPanel(client, context, math, thresholds, { isFlip });
+    await recordClaudeSpend(env, panel.costUsd);
+    return panel;
   } catch (error) {
-    return passVerdict(`Claude check failed: ${String(error?.message || error).slice(0, 180)}`);
+    return unverified(`Not verified: ${String(error?.message || error).slice(0, 180)}`);
   }
 }
 
@@ -4823,14 +4900,19 @@ export function titleHasModel(title, modelToken) {
   if (!token) return false;
   let chars = "";
   const gapBefore = [];
+  const hyphenBefore = [];
   let gap = true;
+  let hyphen = false;
   for (const ch of String(title || "").toLowerCase()) {
     if (/[a-z0-9]/.test(ch)) {
       chars += ch;
       gapBefore.push(gap);
+      hyphenBefore.push(hyphen);
       gap = false;
+      hyphen = false;
     } else {
       gap = true;
+      hyphen = ch === "-";
     }
   }
   gapBefore.push(true);
@@ -4841,10 +4923,18 @@ export function titleHasModel(title, modelToken) {
     const end = at + token.length;
     const joinsBefore = at > 0 && !gapBefore[at] && /\d/.test(chars[at - 1]) && /\d/.test(token[0]);
     const joinsAfter = end < chars.length && !gapBefore[end] && /\d/.test(chars[end]) && /\d/.test(token.at(-1));
-    if (!joinsBefore && !joinsAfter) return true;
+    // A one-letter prefix makes a different model: "X-T200" (a $600
+    // mirrorless) is not a FinePix "T200". Longer prefixes such as "DSC-"
+    // in "DSC-W220" are the same model's series name.
+    const letterPrefix = at > 0 && /[a-z]/.test(token[0]) && /[a-z]/.test(chars[at - 1]) &&
+      gapBefore[at - 1] && (!gapBefore[at] || hyphenBefore[at]);
+    if (!joinsBefore && !joinsAfter && !letterPrefix) return true;
     from = at + 1;
   }
 }
+
+const NICER_THAN_USED_TITLE =
+  /\b(?:refurbished|refurb|renewed|remanufactured|open box|brand new|new in box|new sealed|factory sealed|sealed|nib|bnib|mint in box)\b/i;
 
 // Pure matching step: decides which eBay results are the same working
 // device as the listing and turns their prices into a resale estimate.
@@ -4979,9 +5069,14 @@ export function selectComparables(itemSummaries, {
       const condition = String(item.condition || "").toLowerCase();
       const buyingOptions = item.buyingOptions || [];
 
+      // Refurbished, open-box and sealed units ask far more than the used
+      // one the owner will resell (an "EliteBook 850 G5" priced at $609+
+      // from refurbished listings), so they are not comparables.
       const isWorkingCondition =
         !condition.includes("parts") &&
-        !condition.includes("not working");
+        !condition.includes("not working") &&
+        !/refurbished|renewed|open box|^new\b/.test(condition) &&
+        !NICER_THAN_USED_TITLE.test(title);
 
       const isFixedPrice =
         buyingOptions.includes("FIXED_PRICE") ||
