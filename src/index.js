@@ -248,20 +248,28 @@ export default {
 
     if (url.pathname === "/recheck-deals") {
       try {
+        // Re-judges recent live deals (default 30 days) with today's rules.
+        // They are marked RECHECK so the analysis queue takes them even
+        // though they are older than its freshness window; REVIEW deals
+        // older than that were never picked up and vanished.
+        const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 30, 1), 90);
         const result = await env.DB.prepare(`
           UPDATE listings
           SET
             status = 'candidate',
             analysis_status = 'details_ready',
-            recommendation = 'REVIEW',
+            recommendation = 'RECHECK',
             alerted_at = NULL
           WHERE recommendation IN ('BUY', 'WATCH')
-        `).run();
+            AND first_seen_at >= datetime('now', ?)
+            AND (item_end_date IS NULL OR julianday(item_end_date) > julianday('now'))
+        `).bind(`-${days} days`).run();
 
         return Response.json({
-          status: "Existing deals queued for safety recheck",
+          status: "Recent deals queued for recheck",
+          days,
           queued: Number(result.meta?.changes || 0),
-          next: "Open /analyze to recheck the highest-priority deal",
+          next: "The scan cycle rechecks them over the next few runs",
         });
       } catch (error) {
         return Response.json(
@@ -2175,6 +2183,8 @@ export async function expireStaleCandidates(env) {
       AND analysis_status IN ('awaiting_details', 'details_ready')
       AND item_creation_date < datetime('now', '-${LISTING_FRESH_HOURS} hours')
       AND first_seen_at < datetime('now', '-${MIN_QUEUE_HOURS} hours')
+      -- Deals queued by /recheck-deals are old on purpose.
+      AND recommendation IS NOT 'RECHECK'
       AND NOT (
         deal_type = 'auction'
         AND COALESCE(julianday(item_end_date), 0) > julianday('now', '+5 minutes')
@@ -3413,7 +3423,7 @@ export async function loadAnalysisQueue(env) {
     WHERE
       status = 'candidate'
       AND analysis_status = 'details_ready'
-      AND ${stillQueuedSql()}
+      AND (${stillQueuedSql()} OR recommendation = 'RECHECK')
     ORDER BY ${QUEUE_RANK_SQL}
     LIMIT 180
   `).all();

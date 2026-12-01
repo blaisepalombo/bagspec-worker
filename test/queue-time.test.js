@@ -65,3 +65,16 @@ test("a flip about to leave the queue ranks ahead of newer repairs", async () =>
     db.prepare("SELECT title FROM listings WHERE id = ?").get(item.id).title);
   assert.deepEqual(titles, ["flip, 1h left", "new repair", "older repair", "flip, plenty of time"]);
 });
+
+test("deals queued for recheck are analyzed even though they are old", async () => {
+  const { env, add, db, statusOf } = setup();
+  add({ title: "old WATCH to recheck", listedHoursAgo: 20 * 24, foundHoursAgo: 20 * 24 });
+  add({ title: "old candidate", listedHoursAgo: 20 * 24, foundHoursAgo: 20 * 24 });
+  db.prepare("UPDATE listings SET recommendation = 'RECHECK' WHERE title = 'old WATCH to recheck'").run();
+
+  assert.equal(await expireStaleCandidates(env), 1);
+  assert.equal(statusOf("old WATCH to recheck"), "candidate");
+  const queued = await loadAnalysisQueue(env);
+  assert.deepEqual(queued.map((item) => item.id),
+    [db.prepare("SELECT id FROM listings WHERE title = 'old WATCH to recheck'").get().id]);
+});
