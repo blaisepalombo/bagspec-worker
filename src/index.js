@@ -708,16 +708,16 @@ const TOO_CHEAP_RATIO = 0.5;
 const MODEL_RESALE_CHECKED = "2026-10-17";
 const MODEL_RESALE = [
   { model: "Xbox Series X", resale: 500, sales: 12,
-    pattern: /\bxbox\s+(?:one\s+)?series\s*x\b/ },
+    pattern: /\bxbox\s+(?:one\s+)?series\s*x\b/, exclude: /\bdigital\b/ },
   { model: "Xbox Series S", resale: 300, sales: 11,
     pattern: /\bxbox\s+(?:one\s+)?series\s*s\b/ },
   { model: "Xbox One X", resale: 140, sales: 16,
     pattern: /\bxbox\s+one\s*x\b/ },
   // Lower of the 1TB ($112, 18 sales) and 500GB ($99, 14 sales) medians.
   { model: "Xbox One S", resale: 99, sales: 14,
-    pattern: /\bxbox\s+one\s*s\b/ },
+    pattern: /\bxbox\s+one\s*s\b/, exclude: /\b(?:all[- ])?digital\b/ },
   { model: "Xbox One", resale: 100, sales: 15,
-    pattern: /\bxbox\s+one\b/ },
+    pattern: /\bxbox\s+one\b/, exclude: /\b(?:all[- ])?digital\b/ },
   { model: "PlayStation 5 Digital", resale: 420, sales: 17,
     pattern: /\b(?:ps5|playstation\s*5)\b[\s\S]*\bdigital\b|\bdigital\b[\s\S]*\b(?:ps5|playstation\s*5)\b/,
     exclude: /\bpro\b/ },
@@ -789,9 +789,9 @@ const UNREFERENCED_SOLD_RATE = 0.8;
 const SOLD_EVIDENCE_DAILY_LOOKUPS = 150;
 const SOLD_EVIDENCE_LISTINGS_PER_MODEL = 8;
 const SOLD_EVIDENCE_MIN_SALES = 5;
-const SOLD_EVIDENCE_MIN_LISTINGS = 2;
-// One listing can stand alone when it has sold this many units.
-const SOLD_EVIDENCE_SINGLE_LISTING_SALES = 10;
+// Sales from at least this many different sellers; one seller's listing
+// alone set the 2DS XL and Master System at $315.
+const SOLD_EVIDENCE_MIN_SELLERS = 3;
 const SOLD_EVIDENCE_RATE = 0.9;
 
 // Conservative parts-and-supplies costs by repair type. The AI only names
@@ -861,8 +861,19 @@ export function getRepairPartsCost(faultType, listing, evidence) {
   return prices[key] ?? prices.default ?? null;
 }
 
+// Titles that name an accessory, a fake or a different product than the
+// model they mention: "PlayStation Portal for PS5", "Disc Drive for PS5
+// Slim", "Xbox One Kinect", "Bose QC45 charging cable", "Switch Lite shell
+// replacement", "HP ZBook 15 G5", "WH-1000XM5 replica". Each was priced as
+// the device it names.
+export const WRONG_ITEM_FOR_REFERENCE =
+  /\b(?:portal|remote player|kinect|disc drive|drive (?:for|only)|cables?|cords?|shells?|housing|replacement|replica|fake|clone|dupe|1:1|aaa|zbook|probook|for\s+(?:the\s+)?(?:ps[2-5]|playstation|xbox|nintendo|switch|sony|bose|beats|apple|airpods))\b/;
+
 export function matchModelResale(title, category) {
   const text = String(title || "").toLowerCase();
+  // "Xbox One S with cables and controller" lists extras, so only the part
+  // before "with" is checked.
+  if (WRONG_ITEM_FOR_REFERENCE.test(stripIncludedExtras(text))) return null;
   return MODEL_RESALE.find((entry) =>
     entry.category === category &&
     entry.pattern.test(text) &&
@@ -3793,6 +3804,13 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       console.error("Sold evidence lookup failed", error);
     }
   }
+  // Units sell for less than working ones ask, so a "sold price" above the
+  // comparables' lower quartile is wrong data (a refurbisher's listing, the
+  // wrong model). It must never unlock BUY: the only BUY BagSpec ever made
+  // was a $64 "AirPods Max" unlocked by a $234 sold price when working pairs
+  // asked from $200.
+  const referenceRejected = getReferenceRejectReason(modelResale, comps);
+  if (referenceRejected) modelResale = null;
   let ebayResale = roundMoney(
     modelResale
       ? Math.min(comps.conservativeResale, modelResale.resale)
@@ -4141,6 +4159,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     repairSuccessProbability: successProbability,
     redFlags: analysis.redFlags,
     finalVerification: verification,
+    referenceRejected,
     panel: panel
       ? { decision: panel.decision, reasons: panel.reasons, votes: panel.votes, costUsd: roundMoney(panel.costUsd || 0) }
       : null,
@@ -5413,7 +5432,9 @@ async function getSoldEvidence(env, category, comps) {
   const query = String(comps.searchQueriesTried?.[0] || "").toLowerCase();
   const sample = (comps.salesSample || []).filter((item) => item.itemId);
   if (!query || !sample.length) return null;
-  const evidenceKey = `${category}|${query}`;
+  // "v2": rows saved before the seller rules below (2DS XL at $315 from one
+  // refurbisher listing) are not reused.
+  const evidenceKey = `v2|${category}|${query}`;
 
   const cached = await env.DB.prepare(`
     SELECT sold_price, sales_count, listing_count, checked_at
@@ -5453,21 +5474,16 @@ async function getSoldEvidence(env, category, comps) {
     const details = await response.json();
     const sold = Math.max(0, ...(details.estimatedAvailabilities || [])
       .map((availability) => Number(availability.estimatedSoldQuantity) || 0));
-    // Cap each listing's weight so one large refurbisher cannot set the price.
-    return sold > 0 ? { total: item.total, sold: Math.min(sold, 20) } : null;
+    // Refurbished or new units sell above the used one the owner resells.
+    if (/refurbished|renewed|open box|^new\b/i.test(String(details.condition || ""))) return null;
+    // A listing with many units sold is a reseller's stock, often sold at
+    // older prices, so it counts as one sale.
+    return sold > 0
+      ? { total: item.total, sold: sold > 3 ? 1 : sold, seller: details.seller?.username || item.itemId }
+      : null;
   }))).filter(Boolean).sort((a, b) => a.total - b.total);
 
-  const salesCount = sales.reduce((sum, sale) => sum + sale.sold, 0);
-  let soldPrice = null;
-  if (salesCount >= SOLD_EVIDENCE_MIN_SALES &&
-      (sales.length >= SOLD_EVIDENCE_MIN_LISTINGS ||
-        salesCount >= SOLD_EVIDENCE_SINGLE_LISTING_SALES)) {
-    // Sales-weighted lower quartile of the prices units actually sold at.
-    let cumulative = 0;
-    const lowerQuartile = sales.find((sale) =>
-      (cumulative += sale.sold) >= salesCount * 0.25).total;
-    soldPrice = roundMoney(lowerQuartile * SOLD_EVIDENCE_RATE);
-  }
+  const { soldPrice, salesCount } = summarizeSoldEvidence(sales);
 
   await env.DB.prepare(`
     INSERT INTO sold_evidence (evidence_key, category, query, sold_price,
@@ -5482,6 +5498,33 @@ async function getSoldEvidence(env, category, comps) {
     sold_price: soldPrice, sales_count: salesCount, listing_count: sales.length,
     checked_at: new Date().toISOString().slice(0, 10),
   });
+}
+
+// sales: [{ total, sold, seller }] for comparables with units sold. Returns
+// the sold price (null when the evidence is too thin) and the sale count.
+export function summarizeSoldEvidence(sales) {
+  const sorted = [...sales].sort((a, b) => a.total - b.total);
+  const salesCount = sorted.reduce((sum, sale) => sum + sale.sold, 0);
+  const sellers = new Set(sorted.map((sale) => sale.seller)).size;
+  let soldPrice = null;
+  if (salesCount >= SOLD_EVIDENCE_MIN_SALES && sellers >= SOLD_EVIDENCE_MIN_SELLERS) {
+    // Sales-weighted lower quartile of the prices units actually sold at.
+    let cumulative = 0;
+    const lowerQuartile = sorted.find((sale) =>
+      (cumulative += sale.sold) >= salesCount * 0.25).total;
+    soldPrice = roundMoney(lowerQuartile * SOLD_EVIDENCE_RATE);
+  }
+  return { soldPrice, salesCount, sellers };
+}
+
+export function getReferenceRejectReason(reference, comps) {
+  const prices = comps?.prices || [];
+  if (!reference || prices.length < 3) return null;
+  const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
+  if (lowerQuartile > 0 && Number(reference.resale) > lowerQuartile) {
+    return `sold price $${Number(reference.resale).toFixed(2)} is above what working ones ask ($${lowerQuartile.toFixed(2)}+), so it was ignored`;
+  }
+  return null;
 }
 
 function soldEvidenceReference(query, row) {
