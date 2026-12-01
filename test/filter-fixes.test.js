@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  getCategoryRejectReason,
+  getUnverifiedConsoleReason,
+  isHeadphoneAccessoryTitle,
+} from "../src/index.js";
+
+// Real listings the filter audit (Dec 1, 2026) found thrown away.
+
+test("complete headphones that need ear pads or come with a case are kept", () => {
+  for (const title of [
+    "Bose Noise Cancelling Headphones 700 Black Needs Earpads - Tested",
+    "Beats Studio 3 Wireless Needs ear pads",
+    "Bose QC35 II Wireless Noise Cancelling w/ Carrying Case",
+  ]) {
+    assert.equal(isHeadphoneAccessoryTitle(title), false, title);
+    assert.equal(getCategoryRejectReason(title.replace(/^Beats Studio 3/, "Beats Studio 3 headphones"), "Headphones"), null, title);
+  }
+});
+
+test("headphone parts and accessories are still rejected", () => {
+  for (const title of [
+    "Replacement Ear Pads for Sony WH-1000XM4",
+    "Bose QuietComfort 45 carrying case only",
+    "Headphones ear cushions only black",
+  ]) {
+    assert.equal(isHeadphoneAccessoryTitle(title), true, title);
+  }
+});
+
+test("consumer and gaming laptop families count as laptops", () => {
+  for (const title of [
+    "Acer Aspire 5 A515-54 i5-10210U Boots To Bios No SSD",
+    "HP PAVILION GAMING 15 i5-9300H GTX 1650 NO HDD/RAM",
+    "Dell Inspiron 15 5000 i7 For Parts",
+    "Lenovo Legion 5 Ryzen 7 RTX 3060 no power",
+  ]) {
+    assert.equal(getCategoryRejectReason(title, "Business Laptops"), null, title);
+  }
+  assert.match(getCategoryRejectReason("Logitech wireless keyboard and mouse", "Business Laptops"), /does not look like/);
+});
+
+const consoleCheck = (title, description = "") => getUnverifiedConsoleReason(
+  { category: "Game Consoles", title, condition: "For parts or not working" },
+  { fullDescription: description },
+);
+
+test("a console that powers on but will not read discs is a disc-drive repair", () => {
+  assert.equal(consoleCheck("Nintendo GameCube DOL-001 Console Powers On - Does Not Read"), null);
+  assert.equal(consoleCheck("Sony PS2 Slim SCPH-90001 TESTED - Powers on won't read ps2 or ps1 disc"), null);
+});
+
+test("consoles without proof of power, or with worse faults, are still rejected", () => {
+  assert.match(consoleCheck("Sony PS2 Fat for parts"), /no clear seller proof of booting/);
+  assert.match(consoleCheck("Xbox 360 for parts", "Powers on but does not power on reliably, won't turn on most days"), /no clear seller proof/);
+  assert.match(consoleCheck("PS3 Slim for parts powers on then YLOD", "Powers on, yellow light of death"), /fault beyond a missing drive/);
+});

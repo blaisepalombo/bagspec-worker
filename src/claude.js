@@ -57,7 +57,7 @@ const SYSTEM_PROMPT = `You check used-electronics deals for a student reseller i
 
 You get one listing, the comparable listings BagSpec found, and BagSpec's profit maths. Decide:
 
-1. Which comparables are the same product as the listing: same brand, exact model and generation (for example Mark I vs Mark III, G5 vs G8, Series S vs Series X, a controller vs a console), the same configuration where it changes the price (storage, RAM, CPU, lens included or body only), and a similar condition. List their indexes in matchingCompIndexes. listingMatchesComps is true only if at least 3 comparables match.
+1. Which comparables are the same product as the listing: same brand, exact model and generation (for example Mark I vs Mark III, G5 vs G8, Series S vs Series X, a controller vs a console), the same configuration where it changes the price (storage, RAM, CPU, lens included or body only), and a similar condition. For a repair or for-parts listing the comparables are working units on purpose: they are what the item sells for once fixed, so judge their condition against the working item after the stated repair (a missing SSD or battery is part of the repair, not a mismatch). List their indexes in matchingCompIndexes. listingMatchesComps is true only if at least 3 comparables match.
 2. Authenticity and scam red flags: a price far below what genuine units sell for, vague or odd wording ("one of one", "replica", "1:1", "AAA", "read description" with nothing to read), stock photos only, missing serial or box for items often faked (AirPods, Beats, Bose, Sony headphones), new seller accounts, missing parts not reflected in the price, or a description that contradicts the title. Leave authenticityRedFlags empty only if you see none.
 3. estimatedResale: what this exact item would realistically sell for, based only on the matching comparables. Comparable prices are asking prices, which run above sold prices, so stay at or below their lower quartile.
 4. estimatedProfitAfterFees: estimatedResale minus eBay fees (13.6% of the sale plus $0.40), outbound shipping, $5 packing, the buy cost and the parts cost given. If the local channel is recommended, use the local resale rate given instead of eBay fees and shipping.
@@ -312,7 +312,7 @@ faultType is the one repair the listing itself plainly states:
 - needs_soldering: charging/USB-C/HDMI port, DC jack, broken pins, board-level or chip repair
 - other: unclear, several unrelated faults, no power with no stated cause, or anything else
 
-Set reject true for liquid damage, corrosion, iCloud/activation/BIOS locks, missing motherboard, bulk lots, or parts-only listings.
+Set reject true for liquid damage, corrosion, iCloud/activation/BIOS locks, missing motherboard, bulk lots, or parts-only listings. Parts-only means a part or board sold without the device; eBay's "For parts or not working" condition on a complete device is not parts-only.
 
 comparisonSearchQuery identifies the exact working product to price it against: brand, exact model and generation (for example "Mark II", "G5", "Slim", "XL"), and storage or CPU when it changes the price. 3 to 8 words. No condition words like broken, parts, repair, working or used.
 
