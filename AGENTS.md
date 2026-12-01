@@ -12,7 +12,8 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 ## Layout
 
 - `src/index.js`: the Worker. Routes, cron cycle, scanning, enrichment, analysis, alerts and the digest.
-- `src/claude.js`: Claude prompts (Haiku repair screen, Sonnet BUY check).
+- `src/claude.js`: Claude prompts (Haiku repair screen, Sonnet price check).
+- `src/panel.js`: the verification panel. Every WATCH or BUY is checked by four Sonnet reviewers (identity, price, fault, scam) with the listing photos; one confident veto makes it PASS.
 - `src/ebay-usage.js`: eBay API usage tracking and the self-sizing batch planner.
 - `src/offers.js`: Best Offer floor (85%) and opening offer.
 - `src/dashboard.js`: the login-only dashboard, as an HTML string with inline JS.
@@ -34,7 +35,7 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 
 - **eBay Browse API: 5,000 calls a day.** This is the real ceiling. Batches size themselves to the calls left (`getCycleCallBudget`), and each `cycle_runs.summary` records how its batches were sized, for example `"batch": "ebay 3780/5000, 5/4"`. eBay's Marketplace Insights (sold prices) is partner-only and was declined, so resale is estimated from asking prices unless a model has a sold-price reference.
 - **Cloudflare: Workers Paid** (since Nov 16, 2026), so the free plan's 50-requests-per-run and daily D1 caps no longer apply.
-- **Claude: about $10 a month** (`CLAUDE_MONTHLY_BUDGET_USD`), plus at most 10 Sonnet BUY checks a day.
+- **Claude: about $10 a month** (`CLAUDE_MONTHLY_BUDGET_USD`), plus at most 30 verification panels a day (`CLAUDE_DAILY_CALL_LIMIT`, about 4-5 cents each).
 - **Budget: $150 all-in per item.** The BUY bar depends on the item's own cost.
 
 ## Where things stand (Nov 17, 2026)

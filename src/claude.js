@@ -91,6 +91,8 @@ export function passVerdict(reason, extra = {}) {
     estimatedProfitAfterFees: 0,
     matchingCompCount: 0,
     clearMismatch: false,
+    // Every pass verdict made here stands for a check that did not run.
+    failed: true,
     ...extra,
   };
 }
@@ -237,6 +239,7 @@ export async function verifyDealWithClaude(client, context, { minimumProfit = 50
 
   const approved = blockers.length === 0;
   return {
+    failed: false,
     approved,
     verdict: approved ? "buy" : "pass",
     source: "claude",

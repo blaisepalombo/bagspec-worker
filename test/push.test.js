@@ -151,14 +151,18 @@ test("new WATCH deals are pushed once to phones that want them, old ones never",
   // A phone registered before the WATCH setting existed gets WATCH alerts.
   await api("/api/devices", { method: "POST", headers: admin, body: JSON.stringify({ token: WANTS, settings: { buy: true } }) });
   await api("/api/devices", { method: "POST", headers: admin, body: JSON.stringify({ token: OPTED_OUT, settings: { watch: false } }) });
+  const checked = JSON.stringify({ panel: { decision: "watch", reasons: [], votes: [] } });
+  const unverified = JSON.stringify({ panel: { decision: "unverified", reasons: ["Not verified"], votes: [] } });
   db.prepare(`INSERT INTO listings (id, ebay_item_id, title, item_url, category, recommendation, deal_type,
-      total_buy_cost, estimated_profit, first_seen_at) VALUES
-      (90, 'v1|90|0', 'Nikon Coolpix P90 no charger', 'https://www.ebay.com/itm/90', 'Cameras', 'WATCH', 'repair', 40.26, 60.5, datetime('now')),
-      (91, 'v1|91|0', 'Old WATCH from last week', 'https://www.ebay.com/itm/91', 'Cameras', 'WATCH', 'repair', 30, 20, datetime('now', '-7 days'))`).run();
+      total_buy_cost, estimated_profit, first_seen_at, reasoning) VALUES
+      (90, 'v1|90|0', 'Nikon Coolpix P90 no charger', 'https://www.ebay.com/itm/90', 'Cameras', 'WATCH', 'repair', 40.26, 60.5, datetime('now'), ?),
+      (91, 'v1|91|0', 'Old WATCH from last week', 'https://www.ebay.com/itm/91', 'Cameras', 'WATCH', 'repair', 30, 20, datetime('now', '-7 days'), ?),
+      (92, 'v1|92|0', 'Unverified WATCH', 'https://www.ebay.com/itm/92', 'Cameras', 'WATCH', 'repair', 30, 70, datetime('now'), ?)`).run(checked, checked, unverified);
 
   apns.length = 0;
   await sendWatchAlerts(env);
   assert.ok(!apns.some((call) => call.body.dealId === 91), "a week-old WATCH is never pushed");
+  assert.ok(!apns.some((call) => call.body.dealId === 92), "a WATCH the panel did not check is never pushed");
   assert.ok(!apns.some((call) => call.url.endsWith(OPTED_OUT)), "a phone with WATCH alerts off gets none");
   const p90 = apns.filter((call) => call.body.dealId === 90);
   assert.equal(p90.length, 1);

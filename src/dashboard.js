@@ -64,6 +64,7 @@ export function renderDashboard(buyBudget = 50) {
     .facts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; align-content:center; }
     .facts strong { font-size:17px; font-weight:700; } .facts .profit { color:var(--accent); }
     .reason { color:var(--muted); font-size:13px; margin:0; }
+    .panel { font-size:13px; margin:6px 0 0; color:var(--muted); } .panel summary { cursor:pointer; } .panel ul { margin:6px 0 0; padding-left:18px; } .panel li { margin:3px 0; }
     .actions { display:flex; align-items:center; justify-content:space-between; gap:12px; }
     .link { color:var(--accent); font-weight:700; font-size:14px; padding:6px 0; }
     .caution { color:var(--muted); font-size:12px; }
@@ -164,6 +165,19 @@ export function renderDashboard(buyBudget = 50) {
     $('chips').hidden = state.tab === 'operations';
     $('chips').innerHTML = cats.map(c => '<button class="pill ' + (c === state.category ? 'active' : '') + '" type="button" aria-pressed="' + (c === state.category ? 'true' : 'false') + '" data-category="' + esc(c) + '">' + esc(c) + '</button>').join('');
   }
+  // The verification panel's votes, saved in the deal notes.
+  function panelLine(x) {
+    let notes = {};
+    try { notes = JSON.parse(x.reasoning || '{}') || {}; } catch (e) { notes = {}; }
+    const panel = notes.panel;
+    if (!panel) return '<p class="panel caution">Checked before the verification panel existed</p>';
+    if (panel.decision === 'unverified') return '<p class="panel caution">' + esc((panel.reasons || []).join('; ') || 'Not verified') + '</p>';
+    const votes = (panel.votes || []).map(v => {
+      const mark = v.status !== 'done' ? '✕ failed' : v.verdict === 'approve' ? '✓' : '⚠ doubts';
+      return '<li><strong>' + esc(v.reviewer) + ' ' + mark + '</strong> ' + esc(v.reason || '') + '</li>';
+    }).join('');
+    return '<details class="panel"><summary>Verified by ' + esc((panel.votes || []).length) + ' reviewers' + ((panel.reasons || []).length ? ' · ' + esc(panel.reasons.length) + ' note(s)' : '') + '</summary><ul>' + votes + '</ul></details>';
+  }
   function renderDeals() {
     const rows = filtered(state.deals);
     $('deals').innerHTML = rows.length ? rows.map(x => {
@@ -175,7 +189,7 @@ export function renderDashboard(buyBudget = 50) {
       const auction = x.deal_type === 'auction';
       const typeTag = auction ? '<span class="tag auction">Auction</span> <span class="ends">' + esc(timeLeft(x.item_end_date)) + '</span>' : kind(x);
       const mine = x.inventory_id ? '<span class="tag mine">In My flips</span>' : '<button class="btn small" type="button" data-buy="' + esc(x.id) + '">I bought this</button>';
-      return '<article class="deal"><div class="deal-head">' + pic + '<div class="deal-body"><div class="meta"><span class="tag ' + (x.recommendation === 'BUY' ? '' : 'watch') + '">' + label + '</span>' + typeTag + ' · ' + esc(x.category || 'Other') + ' · ' + esc(when(x.first_seen_at)) + '</div><h3>' + heading + '</h3><div class="meta">Score ' + esc(x.deal_score ?? '—') + '/100 · ' + esc(x.recommended_channel || 'Channel unconfirmed') + '</div></div></div><div class="facts"><div><small>' + (auction ? 'Cost at current bid' : 'Buy cost') + '</small><strong>' + money(x.total_buy_cost) + '</strong></div><div><small>' + (auction ? 'Bid up to' : Number(x.offer_needed) === 1 ? 'Open at ' + money(Math.min(Math.ceil(Number(x.price || 0) * 0.85), Number(x.suggested_offer || 0))) + ', up to (asks ' + money(x.price) + ')' : 'Suggested offer') + '</small><strong>' + money(x.suggested_offer) + '</strong></div><div><small>Projected profit</small><strong class="profit">' + money(x.estimated_profit) + '</strong></div></div><p class="reason">' + (x.deal_type === 'flip' ? 'Working flip, no repair planned' : 'Possible repair: ' + esc(x.likely_issue || 'Unknown') + ' · Parts estimate ' + money(x.estimated_parts_cost)) + ' · Local asking-price estimate ' + money(x.estimated_resale_local) + '</p><div class="actions">' + (url ? '<a class="link" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Inspect on eBay ↗</a>' : '<span class="caution">Listing link unavailable</span>') + mine + '</div></article>';
+      return '<article class="deal"><div class="deal-head">' + pic + '<div class="deal-body"><div class="meta"><span class="tag ' + (x.recommendation === 'BUY' ? '' : 'watch') + '">' + label + '</span>' + typeTag + ' · ' + esc(x.category || 'Other') + ' · ' + esc(when(x.first_seen_at)) + '</div><h3>' + heading + '</h3><div class="meta">Score ' + esc(x.deal_score ?? '—') + '/100 · ' + esc(x.recommended_channel || 'Channel unconfirmed') + '</div></div></div><div class="facts"><div><small>' + (auction ? 'Cost at current bid' : 'Buy cost') + '</small><strong>' + money(x.total_buy_cost) + '</strong></div><div><small>' + (auction ? 'Bid up to' : Number(x.offer_needed) === 1 ? 'Open at ' + money(Math.min(Math.ceil(Number(x.price || 0) * 0.85), Number(x.suggested_offer || 0))) + ', up to (asks ' + money(x.price) + ')' : 'Suggested offer') + '</small><strong>' + money(x.suggested_offer) + '</strong></div><div><small>Projected profit</small><strong class="profit">' + money(x.estimated_profit) + '</strong></div></div><p class="reason">' + (x.deal_type === 'flip' ? 'Working flip, no repair planned' : 'Possible repair: ' + esc(x.likely_issue || 'Unknown') + ' · Parts estimate ' + money(x.estimated_parts_cost)) + ' · Local asking-price estimate ' + money(x.estimated_resale_local) + '</p>' + panelLine(x) + '<div class="actions">' + (url ? '<a class="link" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Inspect on eBay ↗</a>' : '<span class="caution">Listing link unavailable</span>') + mine + '</div></article>';
     }).join('') + olderButton() : empty('No matching deals','Try another category or check back after the next scan.') + olderButton();
   }
   function olderButton() {

@@ -184,6 +184,8 @@ export async function sendWatchAlerts(env, limit = 5) {
     WHERE l.recommendation = 'WATCH'
       AND l.first_seen_at >= datetime('now', '-12 hours')
       AND (l.item_end_date IS NULL OR julianday(l.item_end_date) > julianday('now'))
+      -- Only WATCH deals the verification panel checked, not unverified ones.
+      AND l.reasoning LIKE '%"panel":{"decision":"watch"%'
       AND NOT EXISTS (SELECT 1 FROM watch_pushes w WHERE w.listing_id = l.id)
     ORDER BY l.id DESC
     LIMIT ?
