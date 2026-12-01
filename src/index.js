@@ -865,9 +865,11 @@ export function getRepairPartsCost(faultType, listing, evidence) {
 // model they mention: "PlayStation Portal for PS5", "Disc Drive for PS5
 // Slim", "Xbox One Kinect", "Bose QC45 charging cable", "Switch Lite shell
 // replacement", "HP ZBook 15 G5", "WH-1000XM5 replica". Each was priced as
-// the device it names.
+// the device it names. Only phrases that mean the listing IS the part:
+// repair titles such as "T480 shell cracked", "PS5 disc drive not working"
+// or "PS4 Pro no power cord" keep their reference.
 export const WRONG_ITEM_FOR_REFERENCE =
-  /\b(?:portal|remote player|kinect|disc drive|drive (?:for|only)|cables?|cords?|shells?|housing|replacement|replica|fake|clone|dupe|1:1|aaa|zbook|probook|for\s+(?:the\s+)?(?:ps[2-5]|playstation|xbox|nintendo|switch|sony|bose|beats|apple|airpods))\b/;
+  /\b(?:portal|remote player|kinect|(?:disc )?drive (?:for|only)|replacement (?:disc )?drive|(?:charging |charger |usb[- ]?c? |power |aux |audio )?(?:cables?|cords?) (?:for|only)|(?:charging|charger|usb[- ]?c?|aux|audio) cables?$|(?:shells?|housing) (?:replacement|kit|only|for)|replacement (?:shells?|housing|kit)|replica|fake|clone|dupe|1:1|zbook|probook)\b/;
 
 export function matchModelResale(title, category) {
   const text = String(title || "").toLowerCase();
@@ -5478,8 +5480,10 @@ async function getSoldEvidence(env, category, comps) {
     if (/refurbished|renewed|open box|^new\b/i.test(String(details.condition || ""))) return null;
     // A listing with many units sold is a reseller's stock, often sold at
     // older prices, so it counts as one sale.
-    return sold > 0
-      ? { total: item.total, sold: sold > 3 ? 1 : sold, seller: details.seller?.username || item.itemId }
+    // A sale with no known seller can't count toward the 3-seller rule.
+    const seller = details.seller?.username;
+    return sold > 0 && seller
+      ? { total: item.total, sold: sold > 3 ? 1 : sold, seller }
       : null;
   }))).filter(Boolean).sort((a, b) => a.total - b.total);
 

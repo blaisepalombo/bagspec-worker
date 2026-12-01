@@ -58,6 +58,14 @@ test("ordinary listings still match their model", () => {
     ["Sony WH-1000XM4 Wireless Headphones Black", "Headphones", "Sony WH-1000XM4"],
     ["Nintendo Switch Lite Turquoise for parts", "Game Consoles", "Nintendo Switch Lite"],
     ["PlayStation 5 Disc Console", "Game Consoles", "PlayStation 5"],
+    // Repair titles the review found losing their reference on the first draft.
+    ["ThinkPad T480 shell cracked", "Business Laptops", "ThinkPad T480"],
+    ["HP EliteBook 840 G5 cracked housing", "Business Laptops", "HP EliteBook 840 G5"],
+    ["PS5 disc drive not working", "Game Consoles", "PlayStation 5"],
+    ["PS4 Pro no power cord", "Game Consoles", "PlayStation 4 Pro"],
+    ["Xbox One X 1TB replacement controller included", "Game Consoles", "Xbox One X"],
+    ["Sony WH-1000XM4 replacement ear pads", "Headphones", "Sony WH-1000XM4"],
+    ["Bose QuietComfort 45 headphones AAA condition", "Headphones", "Bose QuietComfort 45"],
   ]) {
     assert.equal(matchModelResale(title, category)?.model, model, title);
   }
