@@ -139,9 +139,15 @@ export default {
       });
     }
 
+    // Public demo for signed-out visitors: deals at least a day old, without
+    // eBay links, so people can see BagSpec work but can't buy a live deal.
+    if (url.pathname === "/demo/deals" && request.method === "GET") {
+      return demoDealsResponse(env);
+    }
+
     const authorized = isAuthorized(request, env);
     // Everything past here needs the owner login. Only the dashboard page
-    // itself loads signed out, and it holds no data: it asks to sign in.
+    // and the demo deals load signed out.
     if (!(url.pathname === "/dashboard" && request.method === "GET") && !authorized) {
       // The dashboard asks quietly, so a signed-out visitor sees its sign-in
       // screen instead of a password pop-up.
@@ -428,6 +434,71 @@ export default {
 };
 
 const DEALS_PAGE_SIZE = 100;
+
+// Public demo: how old a deal must be, how many to show, and how long one
+// answer is reused so visitors don't each read D1.
+export const DEMO_DEAL_MIN_AGE = "-1 day";
+export const DEMO_DEAL_LIMIT = 30;
+const DEMO_CACHE_SECONDS = 600;
+
+// Only analysis fields: no eBay link, no "My flips" link, nothing private.
+export async function loadDemoDeals(env) {
+  await ensureRuntimeTables(env);
+  const { results } = await env.DB.prepare(`
+    SELECT
+      id,
+      title,
+      image_url,
+      category,
+      price,
+      total_buy_cost,
+      likely_issue,
+      estimated_parts_cost,
+      estimated_resale_local,
+      estimated_profit,
+      roi_percent,
+      repair_risk,
+      deal_score,
+      suggested_offer,
+      offer_needed,
+      recommended_channel,
+      recommendation,
+      reasoning,
+      deal_type,
+      first_seen_at
+    FROM listings
+    WHERE recommendation IN ('BUY', 'WATCH')
+      AND first_seen_at < datetime('now', ?)
+    ORDER BY id DESC
+    LIMIT ?
+  `).bind(DEMO_DEAL_MIN_AGE, DEMO_DEAL_LIMIT).all();
+
+  const { results: cycles } = await env.DB.prepare(
+    "SELECT status, started_at, completed_at FROM cycle_runs WHERE status = 'completed' ORDER BY id DESC LIMIT 1",
+  ).all();
+
+  return { demo: true, count: results.length, deals: results, lastCycle: cycles[0] || null };
+}
+
+async function demoDealsResponse(env) {
+  const cache = globalThis.caches?.default;
+  const key = new Request("https://bagspec.com/__demo/deals");
+  const cached = cache ? await cache.match(key).catch(() => null) : null;
+  if (cached) return cached;
+
+  let body;
+  try {
+    body = await loadDemoDeals(env);
+  } catch (error) {
+    console.error("Demo deals failed", error);
+    return Response.json({ demo: true, count: 0, deals: [], error: "unavailable" }, { status: 503 });
+  }
+  const response = Response.json(body, {
+    headers: { "Cache-Control": `public, max-age=${DEMO_CACHE_SECONDS}` },
+  });
+  if (cache) await cache.put(key, response.clone()).catch(() => {});
+  return response;
+}
 
 // Keep the last good dashboard response in Cloudflare's cache so the page
 // still shows saved deals when D1 is unavailable (for example after the
