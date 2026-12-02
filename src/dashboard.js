@@ -80,6 +80,10 @@ export function renderDashboard(buyBudget = 50) {
     .panel h3 { margin:0 0 12px; font-size:17px; }
     main.locked > :not(.hero):not(#signin) { display:none !important; }
     #signin p { color:var(--muted); margin:0 0 14px; }
+    main.demo #tab-listings, main.demo #tab-flips, main.demo #tab-operations, main.demo .metric.private { display:none !important; }
+    #demo-note { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; margin-bottom:16px; }
+    #demo-note[hidden] { display:none; }
+    #demo-note p { color:var(--muted); margin:4px 0 0; }
     .usage-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
     .usage-head strong { font-size:22px; }
     .usage-bar { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin:10px 0 8px; }
@@ -129,7 +133,8 @@ export function renderDashboard(buyBudget = 50) {
   <main id="main">
     <div class="hero"><div><div class="eyebrow">eBay repair scanner</div><h1>Dashboard</h1><p class="sub">Review new listings and scanner results. Check every listing yourself before buying.</p></div><p class="hero-note" id="updated">Loading data…</p></div>
     <section id="signin" class="panel" hidden><h3>Sign in to see BagSpec</h3><p>Deals, listings and your flips are private.</p><a class="btn primary" href="/login">Sign in</a></section>
-    <section class="metrics" aria-label="Scanner summary"><div class="metric"><small>Deals shown</small><strong id="m-deals">—</strong><em>BUY and WATCH history</em></div><div class="metric"><small>Listings shown</small><strong id="m-listings">—</strong><em>Latest 100 listings</em></div><div class="metric"><small>New in latest scan</small><strong id="m-new">—</strong><em id="m-scan-time">Waiting for data</em></div><div class="metric"><small>Scanner status</small><strong id="m-cycle">—</strong><em id="m-cycle-time">Waiting for data</em></div></section>
+    <section id="demo-note" class="panel" hidden><div><h3>Public demo</h3><p>These are real deals BagSpec found, shown once they are at least a day old and without eBay links. Live deals and the flip tracker are private.</p></div><a class="btn small" href="/login">Owner sign in</a></section>
+    <section class="metrics" aria-label="Scanner summary"><div class="metric"><small>Deals shown</small><strong id="m-deals">—</strong><em>BUY and WATCH history</em></div><div class="metric private"><small>Listings shown</small><strong id="m-listings">—</strong><em>Latest 100 listings</em></div><div class="metric private"><small>New in latest scan</small><strong id="m-new">—</strong><em id="m-scan-time">Waiting for data</em></div><div class="metric"><small>Scanner status</small><strong id="m-cycle">—</strong><em id="m-cycle-time">Waiting for data</em></div></section>
     <div class="section-top"><h2>Results</h2><span class="caution" id="load-state" role="status" aria-live="polite"></span></div>
     <div class="controls"><div class="tabs" role="tablist" aria-label="Dashboard sections"><button id="tab-deals" class="tab active" data-tab="deals" type="button" role="tab" aria-controls="deals" aria-selected="true" tabindex="0">Deals</button><button id="tab-listings" class="tab" data-tab="listings" type="button" role="tab" aria-controls="listings" aria-selected="false" tabindex="-1">New listings</button><button id="tab-flips" class="tab" data-tab="flips" type="button" role="tab" aria-controls="flips" aria-selected="false" tabindex="-1">My flips</button><button id="tab-operations" class="tab" data-tab="operations" type="button" role="tab" aria-controls="operations" aria-selected="false" tabindex="-1">Operations</button></div><label class="visually-hidden" for="search">Search titles and categories</label><input id="search" class="input" type="search" placeholder="Search titles and categories" autocomplete="off"><label class="visually-hidden" for="sort">Sort results</label><select id="sort" class="select"><option value="newest">Newest first</option><option value="score">Highest score</option><option value="profit">Projected profit</option></select></div>
     <div id="chips" class="chips" role="group" aria-label="Filter by category"></div>
@@ -188,8 +193,8 @@ export function renderDashboard(buyBudget = 50) {
       const label = x.recommendation === 'BUY' ? 'BUY lead' : 'WATCH';
       const auction = x.deal_type === 'auction';
       const typeTag = auction ? '<span class="tag auction">Auction</span> <span class="ends">' + esc(timeLeft(x.item_end_date)) + '</span>' : kind(x);
-      const mine = x.inventory_id ? '<span class="tag mine">In My flips</span>' : '<button class="btn small" type="button" data-buy="' + esc(x.id) + '">I bought this</button>';
-      return '<article class="deal"><div class="deal-head">' + pic + '<div class="deal-body"><div class="meta"><span class="tag ' + (x.recommendation === 'BUY' ? '' : 'watch') + '">' + label + '</span>' + typeTag + ' · ' + esc(x.category || 'Other') + ' · ' + esc(when(x.first_seen_at)) + '</div><h3>' + heading + '</h3><div class="meta">Score ' + esc(x.deal_score ?? '—') + '/100 · ' + esc(x.recommended_channel || 'Channel unconfirmed') + '</div></div></div><div class="facts"><div><small>' + (auction ? 'Cost at current bid' : 'Buy cost') + '</small><strong>' + money(x.total_buy_cost) + '</strong></div><div><small>' + (auction ? 'Bid up to' : Number(x.offer_needed) === 1 ? 'Open at ' + money(Math.min(Math.ceil(Number(x.price || 0) * 0.85), Number(x.suggested_offer || 0))) + ', up to (asks ' + money(x.price) + ')' : 'Suggested offer') + '</small><strong>' + money(x.suggested_offer) + '</strong></div><div><small>Projected profit</small><strong class="profit">' + money(x.estimated_profit) + '</strong></div></div><p class="reason">' + (x.deal_type === 'flip' ? 'Working flip, no repair planned' : 'Possible repair: ' + esc(x.likely_issue || 'Unknown') + ' · Parts estimate ' + money(x.estimated_parts_cost)) + ' · Local asking-price estimate ' + money(x.estimated_resale_local) + '</p>' + panelLine(x) + '<div class="actions">' + (url ? '<a class="link" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Inspect on eBay ↗</a>' : '<span class="caution">Listing link unavailable</span>') + mine + '</div></article>';
+      const mine = state.demo ? '' : x.inventory_id ? '<span class="tag mine">In My flips</span>' : '<button class="btn small" type="button" data-buy="' + esc(x.id) + '">I bought this</button>';
+      return '<article class="deal"><div class="deal-head">' + pic + '<div class="deal-body"><div class="meta"><span class="tag ' + (x.recommendation === 'BUY' ? '' : 'watch') + '">' + label + '</span>' + typeTag + ' · ' + esc(x.category || 'Other') + ' · ' + esc(when(x.first_seen_at)) + '</div><h3>' + heading + '</h3><div class="meta">Score ' + esc(x.deal_score ?? '—') + '/100 · ' + esc(x.recommended_channel || 'Channel unconfirmed') + '</div></div></div><div class="facts"><div><small>' + (auction ? 'Cost at current bid' : 'Buy cost') + '</small><strong>' + money(x.total_buy_cost) + '</strong></div><div><small>' + (auction ? 'Bid up to' : Number(x.offer_needed) === 1 ? 'Open at ' + money(Math.min(Math.ceil(Number(x.price || 0) * 0.85), Number(x.suggested_offer || 0))) + ', up to (asks ' + money(x.price) + ')' : 'Suggested offer') + '</small><strong>' + money(x.suggested_offer) + '</strong></div><div><small>Projected profit</small><strong class="profit">' + money(x.estimated_profit) + '</strong></div></div><p class="reason">' + (x.deal_type === 'flip' ? 'Working flip, no repair planned' : 'Possible repair: ' + esc(x.likely_issue || 'Unknown') + ' · Parts estimate ' + money(x.estimated_parts_cost)) + ' · Local asking-price estimate ' + money(x.estimated_resale_local) + '</p>' + panelLine(x) + '<div class="actions">' + (state.demo ? '<span class="caution">eBay link hidden in the demo</span>' : url ? '<a class="link" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Inspect on eBay ↗</a>' : '<span class="caution">Listing link unavailable</span>') + mine + '</div></article>';
     }).join('') + olderButton() : empty('No matching deals','Try another category or check back after the next scan.') + olderButton();
   }
   function olderButton() {
@@ -419,10 +424,30 @@ export function renderDashboard(buyBudget = 50) {
     $('refresh').hidden = locked;
     if (locked) $('updated').textContent = 'Signed out';
   }
+  // Signed out: show the public demo (older deals, no eBay links) if it loads,
+  // otherwise the sign-in screen.
+  async function showDemo() {
+    let page;
+    try { page = await read('/demo/deals'); } catch (error) { return false; }
+    state.demo = true; state.tab = 'deals'; state.deals = page.deals || []; state.nextBefore = null;
+    $('main').classList.add('demo'); $('main').classList.remove('locked');
+    $('signin').hidden = true; $('demo-note').hidden = false; $('refresh').hidden = true;
+    $('m-deals').textContent = String(state.deals.length);
+    const cycle = page.lastCycle, cycleTime = date(cycle?.completed_at || cycle?.started_at);
+    // The demo answer is cached for 10 minutes, so allow a wider window here.
+    const fresh = cycleTime && Date.now() - cycleTime.getTime() < 30*60*1000;
+    $('m-cycle').textContent = cycle ? (fresh ? 'Running' : 'Check') : '—';
+    $('m-cycle-time').textContent = cycle ? 'Last cycle ' + when(cycle.completed_at || cycle.started_at) : 'Cycle data unavailable';
+    $('load-state').textContent = 'Demo data';
+    $('updated').textContent = 'Deals at least a day old';
+    render();
+    return true;
+  }
   async function refresh() {
     $('refresh').disabled=true; $('load-state').textContent='Updating…';
     const results=await Promise.allSettled([read('/deals'),read('/listings'),read('/diagnostics'),loadInventory()]);
     const locked=results[0].status==='rejected' && results[0].reason?.status===401;
+    if (locked && await showDemo()) { $('refresh').disabled=false; return; }
     showLocked(locked);
     if (locked) { $('refresh').disabled=false; return; }
     if (results[0].status==='fulfilled') { state.deals=results[0].value.deals || []; state.nextBefore=results[0].value.nextBefore || null; }
