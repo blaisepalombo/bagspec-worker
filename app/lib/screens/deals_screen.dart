@@ -209,8 +209,10 @@ class DealImage extends StatelessWidget {
       color: BagSpecColors.line,
       child: const Icon(Icons.image_not_supported_outlined, color: BagSpecColors.muted),
     );
-    // Only eBay's image host, like the website.
-    final safe = url != null && url!.startsWith('https://i.ebayimg.com/');
+    // Only eBay's and Facebook's image hosts, like the website.
+    final host = url == null ? '' : (Uri.tryParse(url!)?.host ?? '');
+    final safe = url != null && url!.startsWith('https://') &&
+        (host == 'i.ebayimg.com' || host.endsWith('.fbcdn.net'));
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: safe

@@ -21,6 +21,12 @@ import {
 import { maybePruneOldData } from "./maintenance.js";
 import { photoUrls, runVerificationPanel } from "./panel.js";
 import {
+  MAX_INTAKE_MESSAGES,
+  facebookDealType,
+  facebookSavedDetails,
+  parseMuseEmail,
+} from "./intake.js";
+import {
   backfillSoldRateSamples,
   chooseSoldRate,
   ensureSoldRateTable,
@@ -122,6 +128,37 @@ export default {
         }
       }
       return handleEbayAccountRequest(request, env, url);
+    }
+
+    // Listings from other marketplaces, posted by the owner's Gmail script
+    // (scripts/gmail-intake.gs) with its own key, not the dashboard login.
+    if (url.pathname === "/api/intake/email") {
+      if (request.method !== "POST") {
+        return new Response("Use POST", { status: 405, headers: { Allow: "POST" } });
+      }
+      if (!env.INTAKE_KEY) {
+        return Response.json({ error: "Intake is not set up (INTAKE_KEY secret missing)" }, { status: 503 });
+      }
+      if (!timingSafeEqualText(request.headers.get("X-Intake-Key") || "", env.INTAKE_KEY)) {
+        return Response.json({ error: "Wrong intake key" }, { status: 401 });
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ error: "Body must be JSON" }, { status: 400 });
+      }
+      const messages = Array.isArray(body?.messages) ? body.messages : [];
+      if (!messages.length || messages.length > MAX_INTAKE_MESSAGES) {
+        return Response.json({ error: `Send 1-${MAX_INTAKE_MESSAGES} messages` }, { status: 400 });
+      }
+      try {
+        await ensureRuntimeTables(env);
+        return Response.json(await storeIntakeEmails(env, messages));
+      } catch (error) {
+        console.error("Intake failed", error);
+        return Response.json({ error: "Intake failed", details: String(error.message || error) }, { status: 500 });
+      }
     }
 
     // eBay sign-in. Starting needs the owner login; eBay redirects back to
@@ -2689,6 +2726,13 @@ async function createRuntimeTables(env) {
       "ALTER TABLE listings ADD COLUMN deal_type TEXT NOT NULL DEFAULT 'repair'"
     ).run();
   }
+  // Where the listing came from: 'ebay', or 'facebook' for Marketplace
+  // listings emailed in by Muse (see src/intake.js).
+  if (!listingColumns.some((column) => column.name === "source")) {
+    await env.DB.prepare(
+      "ALTER TABLE listings ADD COLUMN source TEXT NOT NULL DEFAULT 'ebay'"
+    ).run();
+  }
   // 1 when a deal depends on the seller accepting a Best Offer.
   if (!listingColumns.some((column) => column.name === "offer_needed")) {
     await env.DB.prepare(
@@ -3683,6 +3727,125 @@ function selectCategoryBalancedListings(listings, limit) {
 // only. A batch reads it once and then loads each chosen listing by id;
 // reading every waiting row in full for each of the ~7 picks per cycle cost
 // ~100,000 row reads a day and moved ~2.5 KB of description per row.
+// Facebook titles come without an eBay category. The first profile whose
+// title words match wins; laptops and projectors first because their words
+// are the most specific, headphones before consoles so "Xbox headset" is
+// priced as a headset (a wrong guess prices it low, never high).
+const INTAKE_CATEGORY_ORDER = [
+  "Business Laptops", "Projectors", "Headphones", "Game Consoles", "Cameras", "Premium Audio",
+];
+
+export function guessListingCategory(title) {
+  const text = String(title || "");
+  return INTAKE_CATEGORY_ORDER.find((category) =>
+    !RETIRED_CATEGORIES.has(category) && CATEGORY_PROFILES[category]?.requiredTitle?.test(text)
+  ) || null;
+}
+
+// Stores listings emailed in from other marketplaces (Facebook Marketplace
+// through Muse today). They skip the eBay item lookup: the email already
+// has the description and photos, so they go straight to the analysis
+// queue and get the same screen, comparables, math and panel as eBay ones.
+// Pickup listings have no shipping or sales tax; the round trip is the
+// inbound cost.
+export async function storeIntakeEmails(env, messages) {
+  const results = [];
+  for (const message of messages) {
+    const id = String(message?.id || "").slice(0, 100) || null;
+    const parsed = parseMuseEmail({
+      subject: String(message?.subject || "").slice(0, 500),
+      body: String(message?.body || "").slice(0, 20000),
+    });
+    if (parsed.error) {
+      results.push({ id, status: "skipped", reason: parsed.error });
+      continue;
+    }
+    const listing = parsed.listing;
+    const details = facebookSavedDetails(listing);
+    const tripCost = details.pickup.tripCost;
+    const totalBuyCost = Math.round((listing.price + tripCost) * 100) / 100;
+    const category = guessListingCategory(listing.title);
+    const dealType = facebookDealType(listing);
+    const budget = getBuyBudget(env);
+
+    let classification;
+    if (!category) {
+      classification = {
+        status: "rejected", analysisStatus: "filtered", score: 0, recommendation: "PASS",
+        reasoning: "Not a kind of item BagSpec prices yet (laptops, consoles, headphones, speakers, projectors, cameras)",
+      };
+    } else if (listing.price <= 0) {
+      classification = {
+        status: "rejected", analysisStatus: "filtered", score: 0, recommendation: "PASS",
+        reasoning: "Free or unpriced listing; check it by hand",
+      };
+    } else if (!isAffordable(totalBuyCost, env, false)) {
+      classification = overBudgetClassification(totalBuyCost, budget);
+    } else {
+      classification = classifyTitle(listing.title, totalBuyCost, category, totalBuyCost, dealType);
+    }
+    // No eBay lookup to wait for.
+    const analysisStatus = classification.status === "candidate"
+      ? "details_ready"
+      : classification.analysisStatus;
+
+    const key = `fb:${listing.itemId}`;
+    // A price change re-queues the listing; the same email twice does nothing.
+    const write = await env.DB.prepare(`
+      INSERT INTO listings (
+        ebay_item_id, source, title, description, item_url, image_url, condition,
+        category, price, shipping_cost, estimated_tax, total_buy_cost,
+        item_creation_date, status, analysis_status, deal_score,
+        recommendation, reasoning, deal_type, seller
+      )
+      VALUES (?, 'facebook', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      ON CONFLICT(ebay_item_id) DO UPDATE SET
+        title = excluded.title, description = excluded.description,
+        image_url = excluded.image_url, condition = excluded.condition,
+        category = excluded.category, price = excluded.price,
+        shipping_cost = excluded.shipping_cost, total_buy_cost = excluded.total_buy_cost,
+        status = excluded.status, analysis_status = excluded.analysis_status,
+        deal_score = excluded.deal_score, recommendation = excluded.recommendation,
+        reasoning = excluded.reasoning, deal_type = excluded.deal_type,
+        first_seen_at = CURRENT_TIMESTAMP, last_seen_at = CURRENT_TIMESTAMP,
+        alerted_at = NULL
+      WHERE listings.price <> excluded.price
+    `).bind(
+      key,
+      listing.title,
+      JSON.stringify(details),
+      listing.url,
+      listing.photos[0] || null,
+      listing.conditionLabel || "Unknown",
+      category || "Other",
+      listing.price,
+      tripCost,
+      totalBuyCost,
+      toSqlDate(listing.postedAt),
+      classification.status,
+      analysisStatus,
+      classification.score,
+      classification.recommendation,
+      classification.reasoning,
+      classification.dealType || dealType
+    ).run();
+
+    const changed = Number(write.meta?.changes || 0) > 0;
+    results.push({
+      id,
+      status: changed ? (analysisStatus === "details_ready" ? "queued" : "filtered") : "duplicate",
+      itemId: listing.itemId,
+      title: listing.title,
+      ...(changed && analysisStatus !== "details_ready" ? { reason: classification.reasoning } : {}),
+    });
+  }
+  return {
+    received: messages.length,
+    queued: results.filter((r) => r.status === "queued").length,
+    results,
+  };
+}
+
 export async function loadAnalysisQueue(env) {
   const { results } = await env.DB.prepare(`
     SELECT id, category
@@ -4629,7 +4792,10 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
   const description = plainText([details.shortDescription, details.conditionDescription,
     details.fullDescription].filter(Boolean).join(" "));
 
-  if (OFF_EBAY_PAYMENT.test(description)) {
+  // Cash, Venmo and texting the seller are how Facebook Marketplace works;
+  // the buyer meets the seller and tests the item before paying.
+  const local = details.source === "facebook";
+  if (!local && OFF_EBAY_PAYMENT.test(description)) {
     return { hardReason: "Seller mentions paying or talking outside eBay, which removes buyer protection", points: 0, flags: [] };
   }
   if (!isFlip) return { hardReason: null, points: 0, flags: [] };
@@ -4660,7 +4826,7 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
 
   if (Number.isFinite(details.imageCount) && details.imageCount <= 1) flag(1, "only one photo");
   if (STOCK_PHOTO.test(description)) flag(2, "the seller says the photos are not of the actual item");
-  if (CONTACT_DETAILS.test(description)) flag(1, "the description lists a phone number or email");
+  if (!local && CONTACT_DETAILS.test(description)) flag(1, "the description lists a phone number or email");
   const trustProblem = flags.length > 0;
 
   // Private sellers often take no returns, so alone it is only a small sign.

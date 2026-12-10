@@ -41,10 +41,11 @@ class DealDetailScreen extends StatelessWidget {
 
   Future<void> _openOnEbay(BuildContext context) async {
     final url = Uri.tryParse(deal.itemUrl ?? '');
-    final ok = url != null && url.host.endsWith('ebay.com') &&
+    final ok = url != null && url.scheme == 'https' &&
+        (url.host.endsWith('ebay.com') || url.host == 'facebook.com' || url.host.endsWith('.facebook.com')) &&
         await launchUrl(url, mode: LaunchMode.externalApplication);
     if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open eBay.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the listing.')));
     }
   }
 
@@ -126,7 +127,7 @@ class DealDetailScreen extends StatelessWidget {
           FilledButton.icon(
             onPressed: deal.itemUrl == null ? null : () => _openOnEbay(context),
             icon: const Icon(Icons.open_in_new),
-            label: const Text('Open on eBay'),
+            label: Text((deal.itemUrl ?? '').contains('facebook.com/') ? 'Open on Facebook (local pickup)' : 'Open on eBay'),
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
           ),
           if (api != null && !deal.bought) ...[
