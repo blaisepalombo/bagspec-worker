@@ -112,7 +112,7 @@ function describe(context) {
     totalBuyCost: context.purchaseCost,
     itemSpecifics: details.itemSpecifics || {},
     marketplace: details.source === "facebook"
-      ? `Facebook Marketplace, local pickup${details.pickup?.distanceMiles != null ? ` ${details.pickup.distanceMiles} mi away` : ""}; the buyer sees and tests it before paying${details.croppedPhotos ? "; photos are square crops of the middle and may hide the edges" : ""}`
+      ? `Facebook Marketplace, local pickup${details.pickup?.distanceMiles != null ? ` ${details.pickup.distanceMiles} mi away` : ""}; BagSpec assumes the buyer meets the seller, tests it and pays at pickup (veto if the listing says it ships or wants payment first)${details.croppedPhotos ? "; photos are square crops of the middle and may hide the edges" : ""}`
       : "eBay",
     returnsAccepted: details.returnsAccepted ?? null,
     seller: details.seller || null,
@@ -182,7 +182,10 @@ export async function askReviewer(client, { name, system, schema, payload, photo
       throw new Error(`did not finish (${message?.stop_reason || "no response"})`);
     }
     const vote = validateVote(JSON.parse(textOf(message)), schema);
-    return { reviewer: name, status: "done", photosUsed, ...vote, usage };
+    // Photos were sent but could not be loaded (an expired Facebook
+    // photo link, or a host that refuses the fetch).
+    const photosDropped = photos.length > 0 && !photosUsed;
+    return { reviewer: name, status: "done", photosUsed, photosDropped, ...vote, usage };
   } catch (error) {
     return {
       reviewer: name,
@@ -268,6 +271,9 @@ export function decidePanel(votes, math, thresholds) {
     ...doubts.map((vote) => `${vote.reviewer} has doubts: ${vote.reason}`),
   ];
   if (price?.status === "done" && !price.approvedForBuy) buyBlockers.push("price check did not approve a BUY");
+  // A reviewer that judged from the text alone has not seen the item.
+  const blind = done.filter((vote) => vote.photosDropped).map((vote) => vote.reviewer);
+  if (blind.length) buyBlockers.push(`photos could not be loaded, so ${blind.join(" and ")} judged from the text only`);
   if (adjusted.profit < thresholds.buyProfit || adjusted.roiPercent < thresholds.buyRoi) {
     buyBlockers.push(`realistic profit $${adjusted.profit.toFixed(2)} (${adjusted.roiPercent}% return) is under the BUY bar`);
   }
@@ -320,6 +326,11 @@ export async function runVerificationPanel(client, context, math, thresholds, { 
   const votes = await Promise.all(asks);
   const costUsd = votes.reduce((sum, vote) => sum + estimateCostUsd(PANEL_MODEL, vote.usage), 0);
   const result = decidePanel(votes, math, thresholds);
+  // Nobody has seen the item (Muse sent no photo link).
+  if (!photos.length && result.decision === "buy") {
+    result.decision = "watch";
+    result.reasons = [...result.reasons, "no photos of the item to check"];
+  }
   return {
     ...result,
     costUsd,

@@ -21,8 +21,11 @@ import {
 import { maybePruneOldData } from "./maintenance.js";
 import { photoUrls, runVerificationPanel } from "./panel.js";
 import {
+  INTAKE_DAILY_LIMIT,
   MAX_INTAKE_MESSAGES,
+  PICKUP_CHECKLIST,
   facebookDealType,
+  localPickupOf,
   facebookSavedDetails,
   parseMuseEmail,
 } from "./intake.js";
@@ -154,10 +157,19 @@ export default {
       }
       try {
         await ensureRuntimeTables(env);
+        // Muse sends 3-6 a day. A cap keeps a leaked key from flooding the
+        // analysis queue and spending the eBay and Claude budgets.
+        const today = await env.DB.prepare(`
+          SELECT COUNT(*) AS n FROM listings
+          WHERE first_seen_at >= date('now') AND source <> 'ebay'
+        `).first();
+        if (Number(today?.n || 0) >= INTAKE_DAILY_LIMIT) {
+          return Response.json({ error: `Daily limit of ${INTAKE_DAILY_LIMIT} listings reached; try again tomorrow` }, { status: 429 });
+        }
         return Response.json(await storeIntakeEmails(env, messages));
       } catch (error) {
         console.error("Intake failed", error);
-        return Response.json({ error: "Intake failed", details: String(error.message || error) }, { status: 500 });
+        return Response.json({ error: "Intake failed" }, { status: 500 });
       }
     }
 
@@ -862,6 +874,8 @@ const DEFAULT_CLAUDE_MONTHLY_BUDGET_USD = 10;
 // Override with BUY_BUDGET_USD.
 const DEFAULT_BUY_BUDGET_USD = 50;
 const SALES_TAX_RATE = 0.06;
+// Smallest risk reserve on a local pickup (no eBay buyer protection).
+export const LOCAL_MIN_RESERVE = 12;
 // Without a sold-price reference, a BUY needs at least this many matching
 // comparables and Claude's approval.
 const CLAUDE_MIN_COMPS_WITHOUT_SOLD_REFERENCE = 8;
@@ -1324,11 +1338,11 @@ export function getAuctionMaxBid({
 // own price and, by solveMaxBid, for every candidate bid or offer.
 export function computeDealMath({
   ebayResale, localResaleRate, partsCost, purchaseCost, successProbability,
-  outboundShipping, packingCost = 5,
+  outboundShipping, packingCost = 5, minReserve = 5,
 }) {
   const localResale = roundMoney(ebayResale * localResaleRate);
   const ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
-  const riskReserve = roundMoney(Math.min(50, Math.max(5,
+  const riskReserve = roundMoney(Math.min(50, Math.max(minReserve,
     ((100 - successProbability) / 100) * purchaseCost * 0.35)));
   const ebayProfit = roundMoney(ebayResale - ebayFee - outboundShipping - packingCost -
     purchaseCost - partsCost - riskReserve);
@@ -3261,6 +3275,17 @@ export function buildDiscordDealPayload(listing) {
     });
   }
 
+  const pickup = localPickupOf(listing);
+  if (pickup) {
+    embed.fields.unshift({
+      name: "Facebook local pickup",
+      value: [pickup.location, pickup.distanceMiles !== null ? `${pickup.distanceMiles} mi` : "distance unknown"]
+        .filter(Boolean).join(", ") + ` (trip $${pickup.tripCost.toFixed(2)} counted)`,
+      inline: false,
+    });
+    embed.footer.text = `BagSpec • ${PICKUP_CHECKLIST}`;
+  }
+
   if (redFlags.length > 0) {
     embed.fields.push({
       name: "Red flags",
@@ -3403,11 +3428,14 @@ export async function sendPendingDealAlerts(env, limit = 3) {
     WHERE
       recommendation = 'BUY'
       AND alerted_at IS NULL
-      AND (item_creation_date >= datetime('now', ?) OR deal_type = 'auction')
+      AND (item_creation_date >= datetime('now', ?) OR deal_type = 'auction'
+        -- Muse can find a Facebook listing days after it was posted, and a
+        -- price drop re-queues an old one; first seen is when BagSpec got it.
+        OR (source = 'facebook' AND first_seen_at >= datetime('now', ?)))
       AND (item_end_date IS NULL OR julianday(item_end_date) > julianday('now'))
     ORDER BY item_creation_date DESC, deal_score DESC
     LIMIT ?
-  `).bind(`-${FRESH_LISTING_HOURS} hours`, safeLimit).all();
+  `).bind(`-${FRESH_LISTING_HOURS} hours`, `-${FRESH_LISTING_HOURS} hours`, safeLimit).all();
 
   const sent = [];
   const failed = [];
@@ -3777,7 +3805,7 @@ export async function storeIntakeEmails(env, messages) {
     } else if (listing.price <= 0) {
       classification = {
         status: "rejected", analysisStatus: "filtered", score: 0, recommendation: "PASS",
-        reasoning: "Free or unpriced listing; check it by hand",
+        reasoning: "Free listing; not analyzed (BagSpec needs a price to judge it)",
       };
     } else if (!isAffordable(totalBuyCost, env, false)) {
       classification = overBudgetClassification(totalBuyCost, budget);
@@ -3810,6 +3838,8 @@ export async function storeIntakeEmails(env, messages) {
         first_seen_at = CURRENT_TIMESTAMP, last_seen_at = CURRENT_TIMESTAMP,
         alerted_at = NULL
       WHERE listings.price <> excluded.price
+        -- Already bought: a new price changes nothing.
+        AND listings.id NOT IN (SELECT listing_id FROM inventory WHERE listing_id IS NOT NULL)
     `).bind(
       key,
       listing.title,
@@ -4221,13 +4251,16 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   );
 
   const packingCost = 5;
+  // A local buy has no eBay Money Back Guarantee: a hidden fault found
+  // after pickup (drift, a worn battery, a lock) is the buyer's loss.
+  const minReserve = savedDetails.source === "facebook" ? LOCAL_MIN_RESERVE : 5;
   let ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
 
   let riskReserve = roundMoney(
     Math.min(
       50,
       Math.max(
-        5,
+        minReserve,
         ((100 - successProbability) / 100) *
           purchaseCost *
           0.35
@@ -4407,6 +4440,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       successProbability,
       outboundShipping,
       packingCost,
+      minReserve,
     });
     ({ ebayFee, riskReserve, ebayProfit, localProfit, recommendedChannel, investment } = adjusted);
     // The panel only lowers resale or raises repair cost, so this is never
@@ -4770,6 +4804,13 @@ export const SCAM_PASS_POINTS = 5;  // passed as a likely scam
 // Asking to pay or talk outside eBay removes eBay's buyer protection.
 const OFF_EBAY_PAYMENT =
   /\b(?:zelle|venmo|cash\s?app|western union|money\s?gram|wire transfer|gift cards?|whats\s?app|telegram|paypal\s+(?:friends|f\s?&\s?f|family))\b/;
+// On Facebook, cash, Venmo or Zelle at pickup is normal. These are not:
+// payments that can't be reversed, moving the chat off Facebook, or a
+// seller who wants to ship or be paid before you see the item.
+const LOCAL_SCAM_PAYMENT =
+  /\b(?:cash\s?app|western union|money\s?gram|wire transfer|gift cards?|whats\s?app|telegram|paypal\s+(?:friends|f\s?&\s?f|family))\b/;
+const SHIPS_OR_PREPAY =
+  /\b(?:can ship|will ship|i(?:'ll| will)? ship|shipping only|ship (?:it )?to you|deposit|pay (?:first|upfront|up front|before)|payment (?:first|upfront|up front|before)|hold it for)\b/;
 // A working-item listing that is really a box, a picture or a part.
 const NOT_THE_DEVICE =
   // ("motherboard" alone is not enough: "laptop with new motherboard".)
@@ -4795,6 +4836,9 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
   // Cash, Venmo and texting the seller are how Facebook Marketplace works;
   // the buyer meets the seller and tests the item before paying.
   const local = details.source === "facebook";
+  if (local && (LOCAL_SCAM_PAYMENT.test(description) || SHIPS_OR_PREPAY.test(description))) {
+    return { hardReason: "Seller wants to ship, take a deposit, or be paid in a way that can't be reversed; a local deal only works when you see it and pay at pickup", points: 0, flags: [] };
+  }
   if (!local && OFF_EBAY_PAYMENT.test(description)) {
     return { hardReason: "Seller mentions paying or talking outside eBay, which removes buyer protection", points: 0, flags: [] };
   }
@@ -4822,9 +4866,10 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
   // the description).
   const descriptionWords = (title ? description.split(title).join(" ") : description)
     .replace(/[^a-z0-9]+/g, " ").trim();
-  if (descriptionWords.length < 30) flag(2, "the description only repeats the title");
+  if (descriptionWords.length < 30) flag(local ? 1 : 2, "the description only repeats the title");
 
-  if (Number.isFinite(details.imageCount) && details.imageCount <= 1) flag(1, "only one photo");
+  // Muse often sends one photo of a Facebook listing.
+  if (!local && Number.isFinite(details.imageCount) && details.imageCount <= 1) flag(1, "only one photo");
   if (STOCK_PHOTO.test(description)) flag(2, "the seller says the photos are not of the actual item");
   if (!local && CONTACT_DETAILS.test(description)) flag(1, "the description lists a phone number or email");
   const trustProblem = flags.length > 0;
@@ -4835,7 +4880,9 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
   // Asking prices run high, so real deals are often 25-50% of them too: a
   // low price counts only alongside a trust problem above.
   const prices = comps?.prices || [];
-  if (trustProblem && prices.length >= 3) {
+  // Facebook has no seller feedback, so a low price counts on its own
+  // there: at most WATCH, so it is checked before buying.
+  if ((trustProblem || local) && prices.length >= 3) {
     const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
     const share = Number(listing.total_buy_cost) / lowerQuartile;
     if (lowerQuartile > 0 && share < 0.7) {

@@ -1,33 +1,51 @@
 /**
  * BagSpec Gmail intake (Google Apps Script).
  *
- * Runs in the owner's own Google account. Every 10 minutes it finds new
+ * Runs in your own Google account. Every 10 minutes it finds new
  * "[BagSpec FB]" emails from Muse (they show up as Sent mail, because Muse
- * sends them from the owner's address), posts them to BagSpec, and labels
- * them "BagSpec done" so each one is sent once.
+ * sends them from your address) and sends them to BagSpec, which analyzes
+ * each listing like an eBay deal and alerts you on BUY or WATCH.
+ * In Gmail, sent emails get the label "BagSpec done"; emails BagSpec could
+ * not read get "BagSpec couldn't read" (usually Muse changed its format).
  *
- * Setup (one time):
- *   1. script.google.com > New project. Paste this file in place of Code.gs.
- *   2. Project Settings (gear) > Script Properties > add:
- *        BAGSPEC_INTAKE_KEY = the intake key (same value as the Worker's
- *                             INTAKE_KEY secret)
- *   3. Select the function "setup" in the toolbar and click Run. Approve
- *      the Gmail permission (Google shows "unverified app" because this is
- *      your own script: Advanced > Go to project).
- *   setup() checks the key with BagSpec, then turns on the 10-minute timer.
- *   To stop it, run "stop".
+ * Before you start: BagSpec must already be deployed with the intake, and
+ * Muse must be emailing you with the subject "[BagSpec FB] $<price> - <title>"
+ * and the labelled lines (Title:, Price:, Link:, Photo: ...).
+ *
+ * Setup (one time, about 5 minutes):
+ *   1. Go to script.google.com > New project. Delete what's in Code.gs and
+ *      paste this whole file. Click Save.
+ *   2. Click the gear (Project Settings) > scroll to Script Properties >
+ *      Add script property. Property: BAGSPEC_INTAKE_KEY. Value: the intake
+ *      key (the same text saved in Cloudflare as INTAKE_KEY). Save.
+ *   3. Back in the editor (the <> icon), pick "setup" in the dropdown next to
+ *      Run, then click Run. Approve Gmail access. Google warns "Google hasn't
+ *      verified this app" because it is your own script: click Advanced >
+ *      Go to (project name) > Allow.
+ *   4. The log at the bottom should say "BagSpec intake is on". If it shows an
+ *      error instead, the message says what to fix.
+ * To turn it off, pick "stop" in the dropdown and click Run.
  */
 
 const BAGSPEC_URL = "https://bagspec.com/api/intake/email";
+const SUBJECT_TAG = "[BagSpec FB]";
 const DONE_LABEL = "BagSpec done";
-// Only the owner's own Muse emails, from the last 3 days, not yet sent.
-const SEARCH = 'subject:"[BagSpec FB]" from:me newer_than:3d -label:"' + DONE_LABEL + '"';
-const BATCH = 20;
+const UNREADABLE_LABEL = "BagSpec couldn't read";
+const SEARCH = 'subject:"' + SUBJECT_TAG + '" from:me newer_than:3d';
+// Each email is remembered by its message id (not by Gmail thread, since
+// Gmail can group emails with similar subjects into one thread).
+const SENT_IDS = "sentMessageIds";
+const KEEP_DAYS = 5;
 
 function setup() {
+  // An empty batch with the right key is answered "400 Send 1-25 messages".
   const check = post_([]);
-  if (check.code === 401 || check.code === 503) {
-    throw new Error("BagSpec refused the key: " + check.text);
+  if (check.code !== 400) {
+    throw new Error(
+      check.code === 401 ? "BagSpec says the key is wrong. Check BAGSPEC_INTAKE_KEY."
+        : check.code === 503 ? "BagSpec has no INTAKE_KEY set yet."
+          : "BagSpec isn't ready (answered " + check.code + "). Is the intake deployed?"
+    );
   }
   stop();
   ScriptApp.newTrigger("sendNewListings").timeBased().everyMinutes(10).create();
@@ -42,33 +60,45 @@ function stop() {
 }
 
 function sendNewListings() {
-  const label = GmailApp.getUserLabelByName(DONE_LABEL) || GmailApp.createLabel(DONE_LABEL);
-  const threads = GmailApp.search(SEARCH, 0, BATCH);
-  if (!threads.length) return;
+  const props = PropertiesService.getScriptProperties();
+  const sent = JSON.parse(props.getProperty(SENT_IDS) || "{}");
+  const now = Date.now();
+  Object.keys(sent).forEach(function (id) {
+    if (now - sent[id] > KEEP_DAYS * 86400000) delete sent[id];
+  });
 
+  const byId = {};
   const messages = [];
-  threads.forEach(function (thread) {
+  GmailApp.search(SEARCH, 0, 50).forEach(function (thread) {
     thread.getMessages().forEach(function (message) {
-      if (message.getSubject().indexOf("[BagSpec FB]") === -1) return;
-      messages.push({
-        id: message.getId(),
-        subject: message.getSubject(),
-        body: message.getPlainBody().slice(0, 20000),
-      });
+      const id = message.getId();
+      if (sent[id] || message.getSubject().indexOf(SUBJECT_TAG) === -1) return;
+      byId[id] = message;
+      messages.push({ id: id, subject: message.getSubject(), body: message.getPlainBody().slice(0, 20000) });
     });
   });
   if (!messages.length) return;
 
+  const done = GmailApp.getUserLabelByName(DONE_LABEL) || GmailApp.createLabel(DONE_LABEL);
+  const unreadable = GmailApp.getUserLabelByName(UNREADABLE_LABEL) || GmailApp.createLabel(UNREADABLE_LABEL);
   for (let start = 0; start < messages.length; start += 25) {
     const result = post_(messages.slice(start, start + 25));
     if (result.code !== 200) {
-      // Leave them unlabelled so the next run tries again (a repeat is
+      // Not marked as sent, so the next run tries again (a repeat is
       // harmless: BagSpec ignores listings it already has).
+      props.setProperty(SENT_IDS, JSON.stringify(sent));
       throw new Error("BagSpec answered " + result.code + ": " + result.text.slice(0, 300));
     }
+    JSON.parse(result.text).results.forEach(function (r) {
+      const message = byId[r.id];
+      if (!message) return;
+      sent[r.id] = now;
+      message.getThread().addLabel(r.status === "skipped" ? unreadable : done);
+      if (r.status === "skipped") Logger.log("Couldn't read \"" + message.getSubject() + "\": " + r.reason);
+    });
     Logger.log(result.text.slice(0, 2000));
   }
-  threads.forEach(function (thread) { thread.addLabel(label); });
+  props.setProperty(SENT_IDS, JSON.stringify(sent));
 }
 
 function post_(messages) {

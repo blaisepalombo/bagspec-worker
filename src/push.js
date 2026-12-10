@@ -1,4 +1,5 @@
 import { offerRange } from "./offers.js";
+import { localPickupOf } from "./intake.js";
 // iPhone push notifications for the BagSpec app, sent straight to Apple
 // (APNs) with a token-based key, so no Firebase or other paid relay.
 //
@@ -154,6 +155,19 @@ export async function notifyDevices(env, kind, message) {
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 
 export function dealNotification(listing) {
+  const pickup = localPickupOf(listing);
+  if (pickup) {
+    const watch = listing.recommendation === "WATCH";
+    const where = [pickup.location, pickup.distanceMiles !== null ? `${pickup.distanceMiles} mi` : null].filter(Boolean).join(", ");
+    return {
+      kind: watch ? "watch" : "buy",
+      message: {
+        title: `${watch ? "WATCH" : "BUY"} (FB pickup): ${String(listing.title || "").slice(0, 80)}`,
+        body: `${money(listing.price)} asking${where ? ` · ${where}` : ""} · est. ${money(listing.estimated_profit)} profit${watch ? " · check it before buying" : " · test it before paying"}`,
+        data: { dealId: listing.id, url: listing.item_url || null },
+      },
+    };
+  }
   const auction = listing.deal_type === "auction";
   const watch = listing.recommendation === "WATCH";
   const canBid = Number(listing.suggested_offer) > Number(listing.price || 0);

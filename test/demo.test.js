@@ -96,7 +96,7 @@ test("the dashboard has a demo mode that hides private tabs and eBay links", () 
   assert.match(html, /id="demo-note"/);
   assert.match(html, /main\.demo #tab-flips/);
   assert.match(html, /\/demo\/deals/);
-  assert.match(html, /eBay link hidden in the demo/);
+  assert.match(html, /Listing link hidden in the demo/);
   const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
   assert.doesNotThrow(() => new Function(script), "dashboard script parses");
 });

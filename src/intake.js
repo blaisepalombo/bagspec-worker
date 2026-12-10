@@ -12,6 +12,8 @@ export const DEFAULT_PICKUP_MILES = 40;
 export const PICKUP_COST_PER_MILE = 0.3;
 export const MIN_PICKUP_COST = 3;
 export const MAX_INTAKE_MESSAGES = 25;
+// New listings a day from all email sources together.
+export const INTAKE_DAILY_LIMIT = 60;
 
 // The labelled lines Muse writes. "Why it matched" is Muse's own opinion
 // and is deliberately not read, so it cannot sway the price check.
@@ -45,6 +47,8 @@ export function pickupTripCost(miles) {
 function parsePrice(text) {
   const value = String(text || "").trim();
   if (/^free\b/i.test(value)) return 0;
+  // "$1.2k" would read as $1.20, a fake bargain.
+  if (/\d\s*k\b/i.test(value)) return null;
   const match = value.replace(/,/g, "").match(/\$?\s*(\d+(?:\.\d{1,2})?)/);
   return match ? Number(match[1]) : null;
 }
@@ -76,11 +80,18 @@ export function isCroppedThumbnail(url) {
   }
 }
 
+// Marketplace's condition labels.
+const CONDITION_LABEL = "(new|used(?:\\s*[-–—]\\s*(?:like new|good|fair|poor|for parts))?|refurbished|for parts)";
+
 function toIsoDate(text) {
   const value = String(text || "").trim();
   if (!value) return null;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  // "Dec 9" parses as 2001; an implausible date counts as unknown, and the
+  // listing is then treated as posted when BagSpec received it.
+  const age = Date.now() - date.getTime();
+  if (Number.isNaN(date.getTime()) || age > 60 * 86400000 || age < -86400000) return null;
+  return date.toISOString();
 }
 
 // Reads one Muse email. Returns { listing } or { error }.
@@ -93,7 +104,11 @@ export function parseMuseEmail({ subject = "", body = "" } = {}) {
   for (const rawLine of String(body).replace(/\r\n?/g, "\n").split("\n")) {
     const line = rawLine.trimEnd();
     const labelled = labelOf(line.trim());
-    if (labelled && !(labelled.key in fields)) {
+    // Inside the description only the line after it ends it, so a seller
+    // who writes "Price: $40 firm" or "Location: my house" can't change
+    // the price or cut off the rest of the description.
+    if (labelled && !(labelled.key in fields) &&
+        (current !== "description" || labelled.key === "why")) {
       current = labelled.key;
       fields[current] = labelled.value.trim();
     } else if (current === "description" || current === "condition") {
@@ -124,12 +139,18 @@ export function parseMuseEmail({ subject = "", body = "" } = {}) {
     .filter(isImageUrl)
     .slice(0, 6);
 
-  // "\"Works great, no charger\" — Used - Good": the quote is the seller's
-  // words, the part after the dash is Marketplace's condition label.
+  // Muse writes Marketplace's condition label after the seller's words
+  // ("\"Works great\" — Used - Good") or, more often, before them
+  // ("Used - Good. Seller says: \"Works great\"").
   const conditionText = String(fields.condition || "").trim();
-  const dash = conditionText.match(/^(.*?)\s+[—–-]\s+((?:new|used|refurbished|for parts)[^\n]*)$/is);
-  const sellerWords = (dash ? dash[1] : conditionText).replace(/^["“]|["”]$/g, "").trim();
-  const conditionLabel = dash ? dash[2].trim() : "";
+  const after = conditionText.match(new RegExp(`^(.*?)\\s+[—–-]\\s+${CONDITION_LABEL}\\.?$`, "is"));
+  const before = !after && conditionText.match(new RegExp(`^${CONDITION_LABEL}(?![a-z])[\\s.;:,—–-]*(.*)$`, "is"));
+  const conditionLabel = (after ? after[2] : before ? before[1] : "")
+    .replace(/\s*[-–—]\s*/, " - ").trim();
+  const sellerWords = (after ? after[1] : before ? before[2] : conditionText)
+    .replace(/^seller says:?\s*/i, "")
+    .replace(/^["“]([^"”]*)["”]?$/, "$1")
+    .trim();
 
   return {
     listing: {
@@ -152,7 +173,10 @@ export function parseMuseEmail({ subject = "", body = "" } = {}) {
 // "For parts" listings are repairs; everything else starts as a working
 // flip, and the analysis moves it to a repair if the seller names a fault.
 export function facebookDealType(listing) {
-  return /\bfor parts\b/i.test(listing.conditionLabel || "") ? "repair" : "flip";
+  return /\bfor parts\b/i.test(listing.conditionLabel || "") ||
+    /\b(?:for parts|for repair|parts\s*(?:or|\/|&)\s*repair|repair\s*(?:or|\/|&)\s*parts)\b/i
+      .test(`${listing.title} ${listing.sellerWords}`)
+    ? "repair" : "flip";
 }
 
 // The saved-details shape the analysis reads for eBay listings, so the
@@ -161,7 +185,9 @@ export function facebookSavedDetails(listing) {
   const tripCost = pickupTripCost(listing.distanceMiles);
   return {
     source: "facebook",
-    shortDescription: listing.sellerWords,
+    // Once only: the scam check joins these fields, and a repeat would
+    // hide a thin description.
+    shortDescription: "",
     conditionDescription: listing.sellerWords,
     fullDescription: listing.description,
     itemSpecifics: {},
@@ -181,3 +207,22 @@ export function facebookSavedDetails(listing) {
     croppedPhotos: listing.croppedPhotos,
   };
 }
+
+// For alerts: the pickup facts of a stored Facebook listing row, or null
+// for eBay listings.
+export function localPickupOf(row) {
+  if (row?.source !== "facebook") return null;
+  try {
+    const pickup = JSON.parse(row.description || "{}").pickup || {};
+    return {
+      location: pickup.location || null,
+      distanceMiles: Number.isFinite(pickup.distanceMiles) ? pickup.distanceMiles : null,
+      tripCost: Number(pickup.tripCost ?? row.shipping_cost ?? 0),
+    };
+  } catch {
+    return { location: null, distanceMiles: null, tripCost: Number(row.shipping_cost || 0) };
+  }
+}
+
+export const PICKUP_CHECKLIST =
+  "Meet somewhere public. Bring a charger. Before paying: power it on, test the fault, and check it isn't locked (iCloud, account, BIOS password).";
