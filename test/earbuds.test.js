@@ -115,7 +115,7 @@ test("earbud titles: the full set passes; cases, single buds and fakes don't", (
     "Left AirPod Pro 2nd Generation Replacement": /single earbud/,
     "AirPods Pro 2 missing right earbud": /single earbud|Missing/,
     "AirPods Pro 2 1:1 Replica": /Look-alike/,
-    "Silicone Case Cover for AirPods Pro 2": /Look-alike|accessory|case alone/,
+    "Silicone Case Cover for AirPods Pro 2": /accessory|case alone|Made for AirPods/,
     "Beats Powerbeats Fit Wireless Earbuds RIGHT EAR ONLY - Jet Black FOR REPAIR": /single earbud/,
     "Apple AirPods Pro Charging Case (NO EARBUDS)": /Missing/,
     "Wireless Earbuds Bluetooth 5.3": /complete Earbuds/,
@@ -222,4 +222,93 @@ test("a low earbud price is a warning sign on eBay even from a trusted seller", 
     details, comps, isFlip: true,
   });
   assert.deepEqual(headphones.flags, []);
+});
+
+test("owner-facing notes: what to check, and a bare AirPods Pro priced as 1st gen", async () => {
+  const { dealNotification } = await import("../src/push.js");
+  const { getUnsaidGenerationNote } = await import("../src/index.js");
+  const watch = { id: 1, title: "AirPods Pro 2", recommendation: "WATCH", deal_type: "flip", price: 70, total_buy_cost: 74, estimated_profit: 30 };
+  assert.match(dealNotification({ ...watch, category: "Earbuds" }).message.body, /fakes are common: check the serial/);
+  assert.match(dealNotification({ ...watch, category: "Headphones" }).message.body, /check it before buying/);
+  assert.match(getCategoryBuyBlock("Earbuds"), /checkcoverage\.apple\.com/);
+  assert.match(getUnsaidGenerationNote("Apple AirPods Pro", "Earbuds"), /priced as the 1st/);
+  assert.equal(getUnsaidGenerationNote("Apple AirPods Pro 2", "Earbuds"), "");
+  assert.equal(getUnsaidGenerationNote("Sony WH-1000XM4", "Headphones"), "");
+  assert.match(classifyTitle("Silicone Case Cover for AirPods Pro 2", 20, "Earbuds", 20, "flip").reasoning, /accessory|case alone|Made for AirPods/);
+  assert.match(classifyTitle("Clear Case for AirPods Pro 2 Earbuds", 20, "Earbuds", 20, "flip").reasoning, /Made for AirPods/);
+});
+
+test("review fixes: Pro2, product lines, generations", () => {
+  assert.equal(getAirPodsVariant("AirPods Pro2"), "pro-2");
+  assert.equal(getAirPodsVariant("Apple AirPods Pro2 USB-C"), "pro-2");
+  assert.equal(getAirPodsVariant("Apple AirPods 3 Pro"), "pro-?");
+  // Plain AirPods 2 is never priced from Pro 2 listings.
+  const items = [
+    ebayItem("Apple AirPods Pro2 White Earbuds", 110),
+    ebayItem("Apple AirPods Pro2 USB-C", 120),
+    ebayItem("Apple AirPods 2nd Gen Earbuds", 45),
+    ebayItem("Apple AirPods (2nd Generation) Earbuds with case", 48),
+    ebayItem("AirPods 2nd generation earbuds", 50),
+  ];
+  const result = selectComparables(items, {
+    originalWords: "Apple AirPods 2nd Generation".split(" "),
+    category: "Earbuds",
+    listingTitle: "Apple AirPods 2nd Generation with Charging Case",
+  });
+  assert.deepEqual(result.prices, [45, 48, 50]);
+  const differ = [
+    ["Beats Powerbeats Pro", "Beats Fit Pro"],
+    ["Samsung Galaxy Buds Pro", "Google Pixel Buds Pro"],
+    ["Sony LinkBuds", "Sony LinkBuds S"],
+    ["Bose QuietComfort Ultra Earbuds", "Bose QuietComfort Ultra Earbuds (2nd Gen)"],
+    ["Google Pixel Buds Pro", "Google Pixel Buds Pro 2"],
+    ["Sony WF-1000XM4", "Sony WF-1000XM5"],
+  ];
+  for (const [a, b] of differ) assert.notEqual(getEarbudVariant(a), getEarbudVariant(b), `${a} vs ${b}`);
+  assert.equal(getEarbudVariant("Bose QuietComfort Earbuds II"), getEarbudVariant("Bose QC Earbuds 2nd Gen"));
+});
+
+test("review fixes: routing of look-alike brands and over-ear Jabra", () => {
+  assert.equal(categoryForSearchResult("Headphones", "iHome Sport Earbuds"), "Headphones");
+  assert.equal(categoryForSearchResult("Headphones", "Bose Sport Earbuds Black"), "Earbuds");
+  assert.equal(categoryForSearchResult("Headphones", "Jabra Elite 85h Headphones"), "Headphones");
+  assert.equal(categoryForSearchResult("Headphones", "Jabra Elite 75t Earbuds"), "Earbuds");
+  assert.equal(categoryForSearchResult("Headphones", "Bose Quiet Comfort Ear Buds"), "Earbuds");
+  assert.equal(categoryForSearchResult("Headphones", "Power beats pro"), "Earbuds");
+});
+
+test("review fixes: sets with one bad bud pass; single buds and lone cases don't", () => {
+  const verdict = (title) => classifyTitle(title, 40, "Earbuds", 40, "repair");
+  for (const title of [
+    "Apple AirPods Pro 2 - One AirPod Not Charging",
+    "Apple AirPods Pro 2nd Gen one earbud not working",
+    "Apple AirPods (1st Gen) White Bluetooth Wireless In-Ear w/Charging Case",
+    "Apple AirPods 2nd Gen A2031 A2032 A1602 Case + Box Tested Works Weak Battery",
+    "Powerbeats Pro (case, buds, cable)",
+    "Apple AirPods Pro 2 with copy of receipt",
+    "Apple AirPods Pro 2 extra ear tips included",
+    "Apple AirPods 4 ANC - Protective Case Included",
+  ]) {
+    assert.equal(verdict(title).status, "candidate", `${title}: ${verdict(title).reasoning}`);
+  }
+  for (const title of [
+    "Apple AirPods Pro Single In-Ear Earbud White A2084",
+    "RIGHT Apple AirPods Single Bluetooth Wireless In-Ear Earbud",
+    "Apple AirPods Pro Left Single White In-Ear Bluetooth Earbud w/ Mic A3047",
+    "DEFECTIVE Apple Airpod (3rd Generation) Right Side Ear-Bud",
+    "2 Right Apple AirPods 4s",
+    "No right Apple AirPods Pro 2nd gen MagSafe Charging Case",
+    "Apple AirPods Pro 2nd gen Wireless/Bluetooth Earbud Charging Case, White",
+  ]) {
+    assert.equal(verdict(title).status, "rejected", title);
+  }
+});
+
+test("broken earbuds: only a reset or a missing cable is a repair", async () => {
+  const { getEarbudRepairRejectReason } = await import("../src/index.js");
+  assert.equal(getEarbudRepairRejectReason("software"), null);
+  assert.equal(getEarbudRepairRejectReason("charger"), null);
+  for (const fault of ["battery", "other", "needs_soldering", undefined]) {
+    assert.match(getEarbudRepairRejectReason(fault), /replacement bud/);
+  }
 });

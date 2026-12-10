@@ -688,7 +688,7 @@ const LAPTOP_TITLE = new RegExp(`\\b(${LAPTOP_FAMILY_WORDS})\\b`, "i");
 // Name-brand true wireless earbuds only: unbranded "wireless earbuds" have
 // no reliable price. AirPods Max are over-ear and stay in Headphones.
 const EARBUDS_TITLE =
-  /\b(?:air\s?pods?\b(?!\s*max\b)|powerbeats|(?:studio|solo)\s+buds|beats\b.{0,20}\bfit\s+pro\b|galaxy\s+buds|pixel\s+buds|linkbuds|wf-?\s?1000\s?xm\d\b|(?:quiet\s?comfort|qc|sport)\s+(?:ultra\s+)?earbuds?\b|jabra\s+elite\b|momentum\s+true\s+wireless\b)/i;
+  /\b(?:air\s?pods?\b(?!\s*max\b)|power\s?beats|(?:studio|solo)\s+buds|beats\b.{0,20}\bfit\s+pro\b|galaxy\s+buds|pixel\s+buds|linkbuds|wf-?\s?1000\s?xm\d\b|(?:quiet\s?comfort|qc)\s+(?:ultra\s+)?(?:noise\s+cancel+ing\s+)?ear\s?buds?\b|bose\s+sport\s+earbuds?\b|jabra\s+elite\b(?!\s*\d+h\b)|momentum\s+true\s+wireless\b)/i;
 
 const CATEGORY_PROFILES = {
   "Business Laptops": {
@@ -755,7 +755,7 @@ const CATEGORY_PROFILES = {
     tooCheapRatio: 0.6,
     lowPriceIsSuspect: true,
     buyBlockedReason:
-      "earbuds are often fake; check the serial number on Apple's or the maker's coverage page and test in person before buying",
+      "earbuds are often fake, so check in person first. Pair them to your phone; for AirPods, find the serial in Settings > Bluetooth > (i), check it at checkcoverage.apple.com and confirm it is the generation in the title; other brands must show up in the maker's app (Galaxy Wearable, Sony Headphones Connect, Bose). Play audio in both buds and look for blurry printing on the case",
   },
   "Premium Audio": {
     ebayCategoryId: "111694",
@@ -1430,6 +1430,7 @@ export function getDecisionThresholds(category, buyBudget = DEFAULT_BUY_BUDGET_U
   const smallerItemCategories = new Set([
     "Game Consoles",
     "Headphones",
+    "Earbuds",
     "Premium Audio",
   ]);
 
@@ -1527,6 +1528,7 @@ async function setupScannerV2(env) {
         'Game Consoles',
         'Graphing Calculators',
         'Headphones',
+        'Earbuds',
         'Premium Audio',
         'Projectors',
         'Cameras'
@@ -1963,6 +1965,7 @@ export function classifyTitle(
     score += 10;
   } else if (
     category === "Headphones" ||
+    category === "Earbuds" ||
     category === "Projectors" ||
     category === "Cameras"
   ) {
@@ -2969,11 +2972,11 @@ async function getDiagnostics(env) {
               THEN 'Uncertain comparable prices'
             WHEN COALESCE(json_extract(reasoning, '$.estimatedProfit'), 0) <
               CASE WHEN category = 'Graphing Calculators' THEN 25
-                WHEN category IN ('Game Consoles', 'Headphones', 'Premium Audio')
+                WHEN category IN ('Game Consoles', 'Headphones', 'Earbuds', 'Premium Audio')
                 THEN 40 ELSE 50 END
               THEN 'Profit below BUY minimum'
             WHEN COALESCE(json_extract(reasoning, '$.roiPercent'), 0) <
-              CASE WHEN category IN ('Game Consoles', 'Headphones', 'Premium Audio')
+              CASE WHEN category IN ('Game Consoles', 'Headphones', 'Earbuds', 'Premium Audio')
                 THEN 45 ELSE 50 END
               THEN 'ROI below BUY minimum'
             WHEN COALESCE(json_extract(reasoning, '$.repairSuccessProbability'), 0) < 70
@@ -3805,6 +3808,14 @@ export function guessListingCategory(title) {
   ) || null;
 }
 
+// Earbud repairs BagSpec can price: a reset or re-pair ("software") or a
+// missing cable ("charger"). Anything else needs a replacement bud or
+// soldering.
+export function getEarbudRepairRejectReason(faultType) {
+  if (faultType === "software" || faultType === "charger") return null;
+  return "Earbud fault needs a replacement bud or battery soldering (only a reset or a missing cable is a repair BagSpec prices)";
+}
+
 // Why a category can never be BUY (at most WATCH), or null.
 export function getCategoryBuyBlock(category) {
   return getCategoryProfile(category)?.buyBlockedReason || null;
@@ -3834,10 +3845,13 @@ const GENERATION_WORDS = {
 // "pro-2", "base-4-anc", "max", "pro-?" when the generation is not said,
 // or null when the title is not AirPods.
 export function getAirPodsVariant(title) {
-  const text = String(title || "").toLowerCase().replace(/\bair\s?pods?\b/g, "airpods");
+  const text = String(title || "").toLowerCase().replace(/\bair\s?pods?\b/g, "airpods")
+    .replace(/\bpro(\d)\b/g, "pro $1");
   const at = text.search(/\bairpods\b/);
   if (at < 0) return null;
   if (/\bairpods\s*max\b/.test(text)) return "max";
+  // "AirPods 3 Pro" could be either; priced as the cheapest Pro.
+  if (/\bairpods\s+\d\s+pro\b/.test(text)) return "pro-?";
   const line = /\bairpods\s+pro\b/.test(text) ? "pro" : "base";
   const number = "(\\d|first|second|third|fourth|iv|iii|ii|i)(?:st|nd|rd|th)?";
   const afterName = text.slice(at).match(new RegExp(
@@ -3855,40 +3869,84 @@ export function getAirPodsVariant(title) {
   return `${line}-${generation}${anc ? "-anc" : ""}`;
 }
 
-// Words that separate earbud models sold under one name: "Galaxy Buds2"
-// vs "Buds2 Pro", "Powerbeats Pro" vs "Pro 2", "QC Earbuds" vs "Ultra".
+// Added to the explanation so a low resale on a bare "AirPods Pro"
+// makes sense; empty for everything else.
+export function getUnsaidGenerationNote(title, category) {
+  if (category !== "Earbuds" || !getAirPodsVariant(title)?.endsWith("-?")) return "";
+  return " The title doesn't say which AirPods generation, so it is priced as the 1st (the cheapest); a newer one is worth more.";
+}
+
+// Product lines, most specific first ("Pixel Buds" before any "Buds").
+const EARBUD_FAMILIES = [
+  ["beats-fit-pro", /\bfit\s+pro\b/],
+  ["powerbeats", /\bpower\s?beats\b/],
+  ["beats-studio-buds", /\bstudio\s+buds\b/],
+  ["beats-solo-buds", /\bsolo\s+buds\b/],
+  ["pixel-buds", /\bpixel\s+buds/],
+  ["sony-linkbuds", /\blinkbuds/],
+  ["sony-wf", /\bwf-?\s?1000\s?xm\d/],
+  ["galaxy-buds", /\bgalaxy\s+buds|\bbuds\d?\b/],
+  ["bose-qc-earbuds", /\b(?:quiet\s?comfort|qc)\b/],
+  ["bose-sport-earbuds", /\bsport\s+earbuds\b/],
+  ["jabra-elite", /\bjabra\s+elite\b/],
+  ["sennheiser-momentum", /\bmomentum\b/],
+];
+
+// Product line, tier words and generation, so "Galaxy Buds2" is not
+// priced from "Buds2 Pro", "Powerbeats Pro" from "Pro 2" or "Beats Fit
+// Pro", "QC Earbuds" from "Ultra" or "(2nd Gen)".
 export function getEarbudVariant(title) {
   const airpods = getAirPodsVariant(title);
   if (airpods) return `airpods:${airpods}`;
   const text = String(title || "").toLowerCase()
     .replace(/\bbuds\s*\+/g, "buds plus").replace(/\bbuds\s+(\d)\b/g, "buds$1");
-  const tiers = ["pro", "plus", "live", "fe", "ultra", "sport", "ii"]
+  const family = EARBUD_FAMILIES.find(([, pattern]) => pattern.test(text))?.[0] || "other";
+  const sonyModel = text.match(/\bwf-?\s?1000\s?xm(\d)/)?.[1] || "";
+  const linkbudsLine = text.match(/\blinkbuds\s+(s|fit|open)\b/)?.[1] || "";
+  const jabraModel = text.match(/\bjabra\s+elite\s+(\d+\w*)/)?.[1] || "";
+  const tiers = ["pro", "plus", "live", "fe", "ultra", "sport", "active"]
     .filter((word) => new RegExp(`\\b${word}\\b`).test(text));
-  const budsNumber = text.match(/\bbuds(\d)/)?.[1] || "";
-  const proNumber = text.match(/\bpro\s?(\d)\b/)?.[1] || "";
-  return `${tiers.join("+")}|${budsNumber}|${proNumber}`;
+  const ROMAN = { ii: "2", iii: "3", iv: "4" };
+  const rawGeneration = text.match(/\bbuds(\d)/)?.[1] ||
+    text.match(/\bpro\s?(\d)\b/)?.[1] ||
+    text.match(/\b(\d)(?:st|nd|rd|th)?\s*gen(?:eration)?\b/)?.[1] ||
+    text.match(/\bgen(?:eration)?\s*(\d)\b/)?.[1] ||
+    ROMAN[text.match(/\b(ii|iii|iv)\b/)?.[1]] ||
+    text.match(/\bmomentum\s+true\s+wireless\s+(\d)\b/)?.[1] || "";
+  const generation = rawGeneration === "1" ? "" : rawGeneration;
+  return [family, sonyModel, linkbudsLine, jabraModel, tiers.join("+"), generation].join("|");
 }
 
 // The earbuds are not all there, or it is the case or an accessory alone.
 export function getEarbudsRejectReason(title) {
-  const text = String(title || "").toLowerCase();
-  if (/\b(?:replica|clone|1:1|knock[- ]?off|dupe|copy|tws|similar to)\b|\bstyle\s+(?:wireless\s+)?earbuds\b|\bfor\s+(?:apple\s+)?air\s?pods\b/.test(text)) {
-    return "Look-alike or accessory, not genuine earbuds";
+  // "w/Charging Case" names the case as included, like "w/ Charging Case".
+  const text = String(title || "").toLowerCase().replace(/\bw\/(?=\S)/g, "w/ ");
+  if (/\b(?:replica|clone|1:1|knock[- ]?off|dupe|tws|similar to)\b|\bcopy\b(?!\s+of\b)|\bstyle\s+(?:wireless\s+)?earbuds\b/.test(text)) {
+    return "Look-alike, not genuine earbuds";
   }
-  if (/\b(?:left|right|l|r)\s+(?:(?:ear|side|bud|earbud|air\s?pod)\s+)?only\b|\bonly\s+(?:the\s+)?(?:left|right)\b/.test(text)) {
+  if (/\b(?:for|fits)\s+(?:apple\s+)?air\s?pods\b/.test(text)) {
+    return "Made for AirPods (an accessory), not AirPods";
+  }
+  // A set with one bad bud ("One AirPod Not Charging") is a repair, not a
+  // single bud; "Right Earbud Only", "Left Single", "2 Right AirPods" are.
+  if (/\b(?:left|right|l|r)\s+(?:(?:ear|side|bud|earbud|ear-bud|air\s?pod)\s+)?only\b|\bonly\s+(?:the\s+)?(?:left|right)\b|\b(?:left|right)\s+single\b|\bsingle\s+(?:[\w/-]+\s+){0,3}(?:air\s?pods?|earbuds?|ear-?buds?|buds?)\b|\b(?:left|right)\s+side\s+ear-?bud\b|^\s*\d+\s+(?:left|right)\b/.test(text)) {
     return "A single earbud or side, not the complete set";
   }
-  if (/\b(?:no|missing|without)\s+(?:(?:one|left|right|both|the)\s+)?(?:earbuds?|air\s?pods?|buds?)\b|\b(?:one|1|single)\s+(?:air\s?pod|earbud|bud)\b|\b(?:earbuds?|air\s?pods?|buds?)\s+(?:missing|not included)\b/.test(text)) {
+  if (/\b(?:no|missing|without)\s+(?:(?:one|left|right|both|the)\s+)?(?:earbuds?|air\s?pods?|buds?)\b|\bno\s+(?:left|right)\b|(?:\+|\band\b|\bwith\b|\bw\/)\s*(?:one|1)\s+(?:air\s?pod|earbud|bud)\b|\b(?:one|1)\s+(?:air\s?pod|earbud|bud)\s+only\b|\b(?:earbuds?|air\s?pods?|buds?)\s+(?:missing|not included)\b/.test(text)) {
     return "Missing one or both earbuds";
   }
-  const device = stripIncludedExtras(text);
+  // Extras the seller says are included are not what is for sale.
+  const device = stripIncludedExtras(text)
+    .replace(/(?:\b[\w-]+\s+){1,3}(?:included|incl\.?)(?=\s|$)/g, " ");
   if (/\b(?:silicone|skin|ear\s?tips?|ear\s?hooks?|wing\s?tips?|lanyard|strap|keychain|cover|protective)\b/.test(device)) {
     return "Earbud accessory rather than the earbuds";
   }
-  // "AirPods Pro Charging Case A2190" is the case alone; a set says
-  // "earbuds" or "with case".
-  if (/\bcase\b/.test(device) &&
-      !/\b(?:earbuds?|ear\s?buds|earphones|headphones|both|pair|set|complete|and)\b|&/.test(device)) {
+  // "AirPods Pro Charging Case A2190" or "Earbud Charging Case" is the
+  // case alone; a set says "earbuds", "buds", "with case" or a bud model.
+  const budModel = (text.match(/\ba\d{4}\b/g) || []).some((model) => AIRPODS_MODEL_NUMBERS[model]);
+  if (/\bearbud\s+(?:[\w-]+\s+)?charging\s+case\b/.test(device) ||
+      (/\bcase\b/.test(device) && !budModel &&
+        !/\b(?:earbuds|ear\s?buds|buds|earphones|headphones|both|pair|set|complete|and)\b|&/.test(text))) {
     return "Charging case alone, not the earbuds";
   }
   return null;
@@ -3924,7 +3982,7 @@ export async function storeIntakeEmails(env, messages) {
     if (!category) {
       classification = {
         status: "rejected", analysisStatus: "filtered", score: 0, recommendation: "PASS",
-        reasoning: "Not a kind of item BagSpec prices yet (laptops, consoles, headphones, name-brand earbuds, speakers, projectors, cameras)",
+        reasoning: "Not a kind of item BagSpec prices yet (laptops, consoles, headphones, earbuds from Apple, Beats, Samsung, Google, Sony, Bose, Jabra or Sennheiser, speakers, projectors, cameras)",
       };
     } else if (listing.price <= 0) {
       classification = {
@@ -4259,7 +4317,18 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // more often fake, stolen, or not as described than a real bargain. The
   // only BUY BagSpec ever made was "AirPods Max ... one of one" at $64 when
   // working pairs ask $135+.
-  const tooCheapReason = isFlip
+  // Broken earbuds: a dead bud or battery needs a replacement bud (often
+  // fake itself) or soldering, so only a reset or a missing cable is a
+  // repair, and those units are judged like working ones: a fake "for
+  // parts" pair is as cheap as a real one.
+  const earbudRepair = !isFlip && listing.category === "Earbuds";
+  const earbudRepairReason = earbudRepair ? getEarbudRepairRejectReason(analysis.faultType) : null;
+  if (earbudRepairReason && !analysis.reject) {
+    analysis.reject = true;
+    analysis.rejectReason = earbudRepairReason;
+  }
+  const judgeAsWorking = isFlip || earbudRepair;
+  const tooCheapReason = judgeAsWorking
     ? getTooCheapReason(listing.total_buy_cost, comps,
       getCategoryProfile(listing.category)?.tooCheapRatio)
     : null;
@@ -4268,7 +4337,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     analysis.rejectReason = tooCheapReason;
   }
 
-  const scamCheck = getScamCheck({ listing, details: savedDetails, comps, isFlip });
+  const scamCheck = getScamCheck({ listing, details: savedDetails, comps, isFlip: judgeAsWorking });
   if (!analysis.reject && scamCheck.hardReason) {
     analysis.reject = true;
     analysis.rejectReason = scamCheck.hardReason;
@@ -4695,12 +4764,12 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
         ? ` Asks $${Number(listing.price || 0).toFixed(2)} with Best Offer, but it only works at $${Math.max(0, auctionMaxBid).toFixed(2)} or less, under ${Math.round(BEST_OFFER_MIN_SHARE_OF_ASKING * 100)}% of the asking price. eBay sellers usually decline offers that low.`
         : "";
   const explanationWithLimits = (
-    recommendation === "WATCH" && buyBlockedBy.length
+    (recommendation === "WATCH" && buyBlockedBy.length
       ? `${finalExplanation} Not eligible for BUY: ${buyBlockedBy.join("; ")}.${claudeNote}`
       : analysis.reject && analysis.rejectReason && recommendation === "PASS"
         ? `${finalExplanation} Rejected: ${analysis.rejectReason}.`
-        : finalExplanation + claudeNote
-  ) + offerNote;
+        : finalExplanation + claudeNote)
+  ) + offerNote + getUnsaidGenerationNote(listing.title, listing.category);
 
   const financialBreakdown = {
     dealType: listing.deal_type === "auction" ? "auction" : isFlip ? "flip" : "repair",

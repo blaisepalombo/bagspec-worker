@@ -154,6 +154,11 @@ export async function notifyDevices(env, kind, message) {
 
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 
+// Often-faked items say what to check, not just "check it".
+const watchNote = (listing) => listing.category === "Earbuds"
+  ? " · fakes are common: check the serial and pair it first"
+  : " · check it before buying";
+
 export function dealNotification(listing) {
   const pickup = localPickupOf(listing);
   if (pickup) {
@@ -163,7 +168,7 @@ export function dealNotification(listing) {
       kind: watch ? "watch" : "buy",
       message: {
         title: `${watch ? "WATCH" : "BUY"} (FB pickup): ${String(listing.title || "").slice(0, 80)}`,
-        body: `${money(listing.price)} asking${where ? ` · ${where}` : ""} · est. ${money(listing.estimated_profit)} profit${watch ? " · check it before buying" : " · test it before paying"}`,
+        body: `${money(listing.price)} asking${where ? ` · ${where}` : ""} · est. ${money(listing.estimated_profit)} profit${watch ? watchNote(listing) : " · test it before paying"}`,
         data: { dealId: listing.id, url: listing.item_url || null },
       },
     };
@@ -182,7 +187,7 @@ export function dealNotification(listing) {
     kind: watch ? "watch" : auction ? "auctions" : "buy",
     message: {
       title: `${label}: ${String(listing.title || "").slice(0, 90)}`,
-      body: `${price} · est. ${money(listing.estimated_profit)} profit${watch ? " · check it before buying" : ""}`,
+      body: `${price} · est. ${money(listing.estimated_profit)} profit${watch ? watchNote(listing) : ""}`,
       data: { dealId: listing.id, url: listing.item_url || null },
     },
   };
