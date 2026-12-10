@@ -194,3 +194,13 @@ test("refurbished, open-box and sealed units are not comparables", () => {
   ], { originalWords: ["HP", "EliteBook", "850", "G5"], category: "Business laptops", minimumPrice: 50 });
   assert.deepEqual(result.prices, [180, 195, 205]);
 });
+
+test("each channel's profit is judged on its own investment", () => {
+  // eBay's profit over the cheaper local investment let a deal under the
+  // 50% bar say BUY (Dec 10 review: $76.49 on $157 is 48.7%, not 51%).
+  const channels = { ebayResale: 278, ebayProfit: 76.49, localProfit: 71.1, localResaleRate: 0.8,
+    partsCost: 20, investment: 150, ebayInvestment: 157, localInvestment: 150 };
+  assert.deepEqual(adjustProfit(channels), { profit: 76.49, roiPercent: 48.72 });
+  const local = { ...channels, ebayProfit: 60 };
+  assert.deepEqual(adjustProfit(local), { profit: 71.1, roiPercent: 47.4 });
+});

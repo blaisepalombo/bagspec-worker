@@ -127,6 +127,13 @@ export default {
     // eBay sign-in. Starting needs the owner login; eBay redirects back to
     // the callback, which is checked with the one-time state value instead.
     if (request.method === "GET" && url.pathname === "/ebay/connect") {
+      // Starting a connection resets the pending one, so another site
+      // must not be able to send the owner here. The dashboard's link
+      // sends "same-origin" and a typed URL sends "none".
+      const site = request.headers.get("Sec-Fetch-Site");
+      if (site === "cross-site" || site === "same-site") {
+        return new Response("Open eBay connect from the BagSpec dashboard", { status: 403 });
+      }
       if (!isAuthorized(request, env)) {
         return new Response("BagSpec login required", {
           status: 401,
@@ -1463,7 +1470,7 @@ async function setupScannerV2(env) {
         maxPrice,
       })
     ),
-    next: "Open /scan to run the first targeted scan",
+    next: "POST /scan with Content-Type: application/json to run the first targeted scan",
   };
 }
 
@@ -4205,6 +4212,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       localResaleRate: getLocalResaleRate(listing.category),
       partsCost,
       investment,
+      ebayInvestment: purchaseCost + partsCost + packingCost + outboundShipping,
+      localInvestment: purchaseCost + partsCost + packingCost + 5,
     }, thresholds, isFlip);
 
     if (panel.decision === "pass") {
@@ -4237,11 +4246,24 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       packingCost,
     });
     ({ ebayFee, riskReserve, ebayProfit, localProfit, recommendedChannel, investment } = adjusted);
-    if (adjusted.estimatedProfit < estimatedProfit) {
-      estimatedProfit = adjusted.estimatedProfit;
-      roiPercent = adjusted.roiPercent;
-    }
+    // The panel only lowers resale or raises repair cost, so this is never
+    // above the first estimate.
+    estimatedProfit = adjusted.estimatedProfit;
+    roiPercent = adjusted.roiPercent;
     const panelReasons = [...panel.reasons];
+    // The label must match the stored numbers.
+    if (recommendation === "BUY" &&
+        (estimatedProfit < thresholds.buyProfit || roiPercent < thresholds.buyRoi)) {
+      recommendation = "WATCH";
+      newStatus = "analyzed";
+      panelReasons.push(`at the panel's numbers profit is $${estimatedProfit.toFixed(2)} at ${roiPercent}%, under the BUY bar`);
+    }
+    if (recommendation === "WATCH" &&
+        (estimatedProfit < thresholds.watchProfit || roiPercent < thresholds.watchRoi)) {
+      recommendation = "PASS";
+      newStatus = "rejected";
+      panelReasons.push(`at the panel's numbers profit is $${estimatedProfit.toFixed(2)} at ${roiPercent}%, under the WATCH bar`);
+    }
     if (auctionMaxBid !== null) {
       auctionMaxBid = Math.min(auctionMaxBid, maxBidFor(ebayResale, partsCost));
       auctionHasRoom = !isAuction || auctionMaxBid >= Number(listing.price || 0) + 1;
@@ -4258,7 +4280,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     }
     verification = {
       reason: panelReasons.length
-        ? `Panel ${recommendation === "PASS" ? "PASS" : panel.decision.toUpperCase()}: ${panelReasons.join("; ")}`
+        ? `Panel ${recommendation}: ${panelReasons.join("; ")}`
         : "Panel approved: every reviewer agreed.",
     };
   }

@@ -53,3 +53,10 @@ test("password comparison", () => {
   assert.equal(timingSafeEqualText("secret", "secret!"), false);
   assert.equal(timingSafeEqualText("", "secret"), false);
 });
+
+test("another site can't restart the eBay connection", async () => {
+  const cross = await call("/ebay/connect", { headers: { ...login, "Sec-Fetch-Site": "cross-site" } });
+  assert.equal(cross.status, 403);
+  const signedOut = await call("/ebay/connect", { headers: { "Sec-Fetch-Site": "same-origin" } });
+  assert.equal(signedOut.status, 401, "the dashboard link still reaches the login check");
+});
