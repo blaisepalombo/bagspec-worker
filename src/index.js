@@ -64,6 +64,24 @@ export default {
       }
     }
 
+    // Actions that change data must come from the dashboard or the app,
+    // not from a link or form on another site that rides the saved login.
+    if (ADMIN_ACTION_PATHS.has(url.pathname)) {
+      if (request.method !== "POST") {
+        return new Response(
+          "Use POST with Content-Type: application/json (admin actions no longer run from a link).",
+          { status: 405, headers: { Allow: "POST" } }
+        );
+      }
+      if (!isTrustedWrite(request)) {
+        return new Response("Cross-site request blocked", { status: 403 });
+      }
+    }
+    if (url.pathname.startsWith("/api/") && request.method !== "GET" &&
+        request.method !== "HEAD" && !isTrustedWrite(request)) {
+      return new Response("Cross-site request blocked", { status: 403 });
+    }
+
     // "My flips" tracker. Checked before the eBay catch-all below, which
     // answers every other POST. Always needs the admin login.
     if (url.pathname === "/api/inventory" || url.pathname.startsWith("/api/inventory/")) {
@@ -109,6 +127,13 @@ export default {
     // eBay sign-in. Starting needs the owner login; eBay redirects back to
     // the callback, which is checked with the one-time state value instead.
     if (request.method === "GET" && url.pathname === "/ebay/connect") {
+      // Starting a connection resets the pending one, so another site
+      // must not be able to send the owner here. The dashboard's link
+      // sends "same-origin" and a typed URL sends "none".
+      const site = request.headers.get("Sec-Fetch-Site");
+      if (site === "cross-site" || site === "same-site") {
+        return new Response("Open eBay connect from the BagSpec dashboard", { status: 403 });
+      }
       if (!isAuthorized(request, env)) {
         return new Response("BagSpec login required", {
           status: 401,
@@ -131,7 +156,7 @@ export default {
     }
 
     // Acknowledge eBay deletion notifications
-    if (request.method === "POST") {
+    if (request.method === "POST" && !ADMIN_ACTION_PATHS.has(url.pathname)) {
       return new Response(null, { status: 204 });
     }
 
@@ -545,6 +570,33 @@ async function savedJsonResponse(name, saveCopy, load) {
   }
 }
 
+// Routes that change data or spend eBay and Claude calls. POST only.
+const ADMIN_ACTION_PATHS = new Set([
+  "/setup-v2", "/scan", "/cycle", "/prefilter", "/enrich", "/analyze",
+  "/test-discord", "/recheck-deals",
+]);
+
+// A write the browser could only have sent from BagSpec itself (or the
+// app): a JSON body, which a form on another site cannot send without a
+// CORS preflight BagSpec never approves, and no cross-site fetch metadata.
+export function isTrustedWrite(request) {
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site && site !== "same-origin" && site !== "none") return false;
+  const type = (request.headers.get("Content-Type") || "").toLowerCase();
+  return type.startsWith("application/json");
+}
+
+// Compares in time that doesn't depend on where the strings differ.
+export function timingSafeEqualText(a, b) {
+  const left = new TextEncoder().encode(String(a ?? ""));
+  const right = new TextEncoder().encode(String(b ?? ""));
+  let difference = left.length ^ right.length;
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    difference |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  }
+  return difference === 0;
+}
+
 function isAuthorized(request, env) {
   const authorization = request.headers.get("Authorization") || "";
 
@@ -563,10 +615,10 @@ function isAuthorized(request, env) {
     const username = decoded.slice(0, separator);
     const password = decoded.slice(separator + 1);
 
-    return (
-      username === "bagspec" &&
-      password === env.BAGSPEC_ADMIN_KEY
-    );
+    if (!env.BAGSPEC_ADMIN_KEY) return false;
+    const userOk = timingSafeEqualText(username, "bagspec");
+    const passwordOk = timingSafeEqualText(password, env.BAGSPEC_ADMIN_KEY);
+    return userOk && passwordOk;
   } catch {
     return false;
   }
@@ -1231,6 +1283,47 @@ export function getAuctionMaxBid({
   return Math.max(0, Math.floor(maxAllIn / (1 + SALES_TAX_RATE) - inboundShipping));
 }
 
+// The deal's money math at one all-in purchase cost. Used for the listing's
+// own price and, by solveMaxBid, for every candidate bid or offer.
+export function computeDealMath({
+  ebayResale, localResaleRate, partsCost, purchaseCost, successProbability,
+  outboundShipping, packingCost = 5,
+}) {
+  const localResale = roundMoney(ebayResale * localResaleRate);
+  const ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
+  const riskReserve = roundMoney(Math.min(50, Math.max(5,
+    ((100 - successProbability) / 100) * purchaseCost * 0.35)));
+  const ebayProfit = roundMoney(ebayResale - ebayFee - outboundShipping - packingCost -
+    purchaseCost - partsCost - riskReserve);
+  const localProfit = roundMoney(localResale - purchaseCost - partsCost - riskReserve - 5);
+  const recommendedChannel = ebayProfit > localProfit + LOCAL_PREFERENCE_DOLLARS ? "eBay" : "Local";
+  const estimatedProfit = recommendedChannel === "eBay" ? ebayProfit : localProfit;
+  const investment = purchaseCost + partsCost + packingCost +
+    (recommendedChannel === "eBay" ? outboundShipping : 5);
+  const roiPercent = investment > 0 ? roundMoney((estimatedProfit / investment) * 100) : 0;
+  return {
+    localResale, ebayFee, riskReserve, ebayProfit, localProfit,
+    recommendedChannel, estimatedProfit, investment, roiPercent,
+  };
+}
+
+// Highest whole-dollar bid (or Best Offer) whose all-in cost still clears
+// the BUY profit and return. Each candidate is judged with the thresholds
+// and risk reserve of its own cost: sizing at today's $30 bid used the
+// cheap-item bar, so a $87 max bid ($103 all-in) fell short of the bar it
+// was meant to protect.
+export function solveMaxBid({ inboundShipping = 0, budget, category, buyBudget = budget, ...math }) {
+  const shipping = Number(inboundShipping) || 0;
+  for (let bid = Math.floor(budget / (1 + SALES_TAX_RATE) - shipping); bid >= 0; bid -= 1) {
+    const allIn = roundMoney((bid + shipping) * (1 + SALES_TAX_RATE));
+    if (allIn > budget) continue;
+    const deal = computeDealMath({ ...math, purchaseCost: allIn });
+    const bar = getDecisionThresholds(category, buyBudget, allIn);
+    if (deal.estimatedProfit >= bar.buyProfit && deal.roiPercent >= bar.buyRoi) return bid;
+  }
+  return 0;
+}
+
 // Current price of a search result: the current bid for auctions.
 export function getListedPrice(item) {
   const value = Number(item?.currentBidPrice?.value ?? item?.price?.value ?? 0);
@@ -1377,7 +1470,7 @@ async function setupScannerV2(env) {
         maxPrice,
       })
     ),
-    next: "Open /scan to run the first targeted scan",
+    next: "POST /scan with Content-Type: application/json to run the first targeted scan",
   };
 }
 
@@ -3965,9 +4058,9 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   );
 
   const packingCost = 5;
-  const ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
+  let ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
 
-  const riskReserve = roundMoney(
+  let riskReserve = roundMoney(
     Math.min(
       50,
       Math.max(
@@ -3979,7 +4072,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     )
   );
 
-  const ebayProfit = roundMoney(
+  let ebayProfit = roundMoney(
     ebayResale -
       ebayFee -
       outboundShipping -
@@ -3989,7 +4082,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       riskReserve
   );
 
-  const localProfit = roundMoney(
+  let localProfit = roundMoney(
     localResale -
       purchaseCost -
       partsCost -
@@ -3997,14 +4090,14 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       5
   );
 
-  const recommendedChannel =
+  let recommendedChannel =
     ebayProfit > localProfit + LOCAL_PREFERENCE_DOLLARS ? "eBay" : "Local";
 
   let estimatedProfit =
     recommendedChannel === "eBay" ? ebayProfit : localProfit;
   const thresholds = getDecisionThresholds(listing.category, getBuyBudget(env), purchaseCost);
 
-  const investment =
+  let investment =
     purchaseCost +
     partsCost +
     packingCost +
@@ -4041,21 +4134,20 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // highest bid that still makes the BUY profit and return within budget.
   // A Best Offer listing over budget uses the same math for its max offer.
   const isAuction = listing.deal_type === "auction";
-  let auctionMaxBid = isAuction || offerDeal
-    ? getAuctionMaxBid({
-        netForBuyAndProfit: recommendedChannel === "eBay"
-          ? ebayResale - ebayFee - outboundShipping - packingCost - partsCost - riskReserve
-          : localResale - partsCost - riskReserve - 5,
-        otherInvestment: partsCost + packingCost +
-          (recommendedChannel === "eBay" ? outboundShipping : 5),
-        buyProfit: thresholds.buyProfit,
-        buyRoi: thresholds.buyRoi,
-        inboundShipping: Number(listing.shipping_cost || 0),
-        budget: getBuyBudget(env),
-      })
-    : null;
-  const auctionHasRoom = !isAuction || auctionMaxBid >= Number(listing.price || 0) + 1;
-  const offerPlan = offerDeal
+  const maxBidFor = (resale, parts) => solveMaxBid({
+    ebayResale: resale,
+    localResaleRate: getLocalResaleRate(listing.category),
+    partsCost: parts,
+    successProbability,
+    outboundShipping,
+    packingCost,
+    inboundShipping: Number(listing.shipping_cost || 0),
+    budget: getBuyBudget(env),
+    category: listing.category,
+  });
+  let auctionMaxBid = isAuction || offerDeal ? maxBidFor(ebayResale, partsCost) : null;
+  let auctionHasRoom = !isAuction || auctionMaxBid >= Number(listing.price || 0) + 1;
+  let offerPlan = offerDeal
     ? getBestOfferPlan({ maxOffer: auctionMaxBid, askingPrice: listing.price })
     : null;
   const offerHasRoom = !offerDeal || offerPlan.realistic;
@@ -4120,6 +4212,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       localResaleRate: getLocalResaleRate(listing.category),
       partsCost,
       investment,
+      ebayInvestment: purchaseCost + partsCost + packingCost + outboundShipping,
+      localInvestment: purchaseCost + partsCost + packingCost + 5,
     }, thresholds, isFlip);
 
     if (panel.decision === "pass") {
@@ -4140,17 +4234,53 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     if (faultVote && faultVote.realisticRepairCost > partsCost) {
       partsCost = roundMoney(faultVote.realisticRepairCost);
     }
-    if (panel.adjusted && panel.adjusted.profit < estimatedProfit) {
-      const drop = estimatedProfit - panel.adjusted.profit;
-      estimatedProfit = panel.adjusted.profit;
-      roiPercent = panel.adjusted.roiPercent;
-      if (auctionMaxBid !== null) {
-        auctionMaxBid = roundMoney(Math.max(0, auctionMaxBid - drop / (1 + SALES_TAX_RATE)));
+    // Every stored number follows the panel's realistic resale and repair
+    // cost, so the breakdown, max bid and offer agree with each other.
+    const adjusted = computeDealMath({
+      ebayResale,
+      localResaleRate: getLocalResaleRate(listing.category),
+      partsCost,
+      purchaseCost,
+      successProbability,
+      outboundShipping,
+      packingCost,
+    });
+    ({ ebayFee, riskReserve, ebayProfit, localProfit, recommendedChannel, investment } = adjusted);
+    // The panel only lowers resale or raises repair cost, so this is never
+    // above the first estimate.
+    estimatedProfit = adjusted.estimatedProfit;
+    roiPercent = adjusted.roiPercent;
+    const panelReasons = [...panel.reasons];
+    // The label must match the stored numbers.
+    if (recommendation === "BUY" &&
+        (estimatedProfit < thresholds.buyProfit || roiPercent < thresholds.buyRoi)) {
+      recommendation = "WATCH";
+      newStatus = "analyzed";
+      panelReasons.push(`at the panel's numbers profit is $${estimatedProfit.toFixed(2)} at ${roiPercent}%, under the BUY bar`);
+    }
+    if (recommendation === "WATCH" &&
+        (estimatedProfit < thresholds.watchProfit || roiPercent < thresholds.watchRoi)) {
+      recommendation = "PASS";
+      newStatus = "rejected";
+      panelReasons.push(`at the panel's numbers profit is $${estimatedProfit.toFixed(2)} at ${roiPercent}%, under the WATCH bar`);
+    }
+    if (auctionMaxBid !== null) {
+      auctionMaxBid = Math.min(auctionMaxBid, maxBidFor(ebayResale, partsCost));
+      auctionHasRoom = !isAuction || auctionMaxBid >= Number(listing.price || 0) + 1;
+      if (offerDeal) offerPlan = getBestOfferPlan({ maxOffer: auctionMaxBid, askingPrice: listing.price });
+      // At the panel's numbers the auction may already be bid past what
+      // it is worth, or the offer may fall under what sellers accept.
+      if (recommendation !== "PASS" && (!auctionHasRoom || (offerDeal && !offerPlan.realistic))) {
+        recommendation = "PASS";
+        newStatus = "rejected";
+        panelReasons.push(isAuction
+          ? `at the panel's numbers the most to bid is $${auctionMaxBid}, at or under the current bid`
+          : `at the panel's numbers the most to offer is $${auctionMaxBid}, under ${Math.round(BEST_OFFER_MIN_SHARE_OF_ASKING * 100)}% of the asking price`);
       }
     }
     verification = {
-      reason: panel.reasons.length
-        ? `Panel ${panel.decision.toUpperCase()}: ${panel.reasons.join("; ")}`
+      reason: panelReasons.length
+        ? `Panel ${recommendation}: ${panelReasons.join("; ")}`
         : "Panel approved: every reviewer agreed.",
     };
   }

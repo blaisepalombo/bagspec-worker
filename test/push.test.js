@@ -62,7 +62,7 @@ test("the APNs provider token is a valid ES256 JWT for the team and key", async 
 
 test("/api/devices needs the owner login and a real device token", async () => {
   assert.equal((await api("/api/devices")).status, 401);
-  assert.equal((await api("/api/devices", { method: "POST", body: JSON.stringify({ token: TOKEN }) })).status, 401);
+  assert.equal((await api("/api/devices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: TOKEN }) })).status, 401);
   const bad = await api("/api/devices", { method: "POST", headers: admin, body: JSON.stringify({ token: "nope" }) });
   assert.equal(bad.status, 400);
 });

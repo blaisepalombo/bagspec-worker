@@ -45,7 +45,7 @@ const env = {
   BAGSPEC_ADMIN_KEY: "admin-key",
   EBAY_RUNAME: "Blaise_P-BagSpec-PRD-runame",
 };
-const admin = { Authorization: "Basic " + btoa("bagspec:admin-key") };
+const admin = { Authorization: "Basic " + btoa("bagspec:admin-key"), "Content-Type": "application/json" };
 
 const WON_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <GetMyeBayBuyingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
@@ -147,7 +147,7 @@ test("tokens are encrypted at rest and round-trip", async () => {
 test("/ebay/connect needs the owner login and /api/ebay is not swallowed by the POST catch-all", async () => {
   const connect = await worker.fetch(new Request("https://bagspec.com/ebay/connect"), env);
   assert.equal(connect.status, 401);
-  const sync = await worker.fetch(new Request("https://bagspec.com/api/ebay/sync", { method: "POST" }), env);
+  const sync = await worker.fetch(new Request("https://bagspec.com/api/ebay/sync", { method: "POST", headers: { "Content-Type": "application/json" } }), env);
   assert.equal(sync.status, 401);
 });
 
@@ -204,7 +204,7 @@ test("connect, import, dedupe, add and hide", async () => {
   assert.ok(calls.some((c) => String(c.init.body).includes("grant_type=refresh_token")));
 
   const hide = await handleEbayAccountRequest(
-    new Request("https://bagspec.com/api/ebay/purchases/999-2002/hide", { method: "POST" }), env,
+    new Request("https://bagspec.com/api/ebay/purchases/999-2002/hide", { method: "POST", headers: { "Content-Type": "application/json" } }), env,
     new URL("https://bagspec.com/api/ebay/purchases/999-2002/hide"));
   assert.equal(hide.status, 200);
   const hidden = await (await worker.fetch(new Request("https://bagspec.com/api/ebay/status", { headers: admin }), env)).json();
@@ -284,7 +284,7 @@ test("orderDetailsUrl falls back to purchase history when eBay gives no transact
 });
 
 test("the iPhone app gets the eBay consent link with its login header", async () => {
-  const anonymous = await worker.fetch(new Request("https://bagspec.com/api/ebay/connect", { method: "POST" }), env);
+  const anonymous = await worker.fetch(new Request("https://bagspec.com/api/ebay/connect", { method: "POST", headers: { "Content-Type": "application/json" } }), env);
   assert.equal(anonymous.status, 401);
   const response = await worker.fetch(new Request("https://bagspec.com/api/ebay/connect", { method: "POST", headers: admin }), env);
   assert.equal(response.status, 200);

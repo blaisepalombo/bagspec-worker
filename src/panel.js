@@ -224,8 +224,14 @@ export function adjustProfit(math, { realisticResale = null, realisticRepairCost
   const repairRise = realisticRepairCost === null ? 0 : Math.max(0, realisticRepairCost - math.partsCost);
   const ebayProfit = math.ebayProfit - resaleDrop * (1 - 0.136) - repairRise;
   const localProfit = math.localProfit - resaleDrop * math.localResaleRate - repairRise;
-  const profit = Math.round(Math.max(ebayProfit, localProfit) * 100) / 100;
-  const investment = math.investment + repairRise;
+  // Each channel's profit is judged on its own investment: eBay's includes
+  // outbound shipping, so its profit over the cheaper local investment
+  // overstated the return and let a deal under the bar say BUY.
+  const useEbay = ebayProfit >= localProfit;
+  const profit = Math.round((useEbay ? ebayProfit : localProfit) * 100) / 100;
+  const investment = (useEbay
+    ? math.ebayInvestment ?? math.investment
+    : math.localInvestment ?? math.investment) + repairRise;
   return {
     profit,
     roiPercent: investment > 0 ? Math.round((profit / investment) * 10000) / 100 : 0,
@@ -274,7 +280,8 @@ export function decidePanel(votes, math, thresholds) {
 }
 
 // context: the same object the BUY check takes, plus photos.
-// math: { ebayResale, ebayProfit, localProfit, localResaleRate, partsCost, investment }.
+// math: { ebayResale, ebayProfit, localProfit, localResaleRate, partsCost,
+//   investment, ebayInvestment, localInvestment }.
 export async function runVerificationPanel(client, context, math, thresholds, { isFlip = false } = {}) {
   const listing = describe(context);
   const photos = context.photos || [];

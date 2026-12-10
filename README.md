@@ -188,6 +188,16 @@ commit reaches the production branch.
 All admin routes use HTTP Basic authentication with username `bagspec` and
 the `BAGSPEC_ADMIN_KEY` secret as the password.
 
+Actions that change data or spend eBay and Claude calls (`/setup-v2`,
+`/scan`, `/cycle`, `/prefilter`, `/enrich`, `/analyze`, `/test-discord` and
+`/recheck-deals`) only run on a POST with a JSON content type, so a link or
+form on another site can't trigger them through a saved login. Every
+non-GET `/api/*` request has the same rule. From a terminal:
+
+```
+curl -X POST -u bagspec:$BAGSPEC_ADMIN_KEY -H "Content-Type: application/json" https://bagspec.com/cycle
+```
+
 - `/setup-v2`: idempotently upgrades the existing D1 configuration and keeps
   historical listings.
 - `/cycle`: runs one full cycle by hand, the same as the cron (scan,
