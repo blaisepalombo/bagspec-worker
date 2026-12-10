@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "node --check src/index.js && node --check src/claude.js && node --check src/panel.js",
+    "check": "node --check src/index.js && node --check src/claude.js && node --check src/panel.js && node --check src/sold-rate.js",
     "test": "node --test"
   },
   "dependencies": {

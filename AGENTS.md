@@ -14,6 +14,7 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 - `src/index.js`: the Worker. Routes, cron cycle, scanning, enrichment, analysis, alerts and the digest.
 - `src/claude.js`: Claude prompts (Haiku repair screen, Sonnet price check).
 - `src/panel.js`: the verification panel. Every WATCH or BUY is checked by four Sonnet reviewers (identity, price, fault, scam) with the listing photos; one confident veto makes it PASS.
+- `src/sold-rate.js`: the self-adjusting sold-price estimate. Models without a sold price are valued at the lower quartile of asking prices times a per-category rate learned from models that have one (default 72%, kept within 65–90%).
 - `src/ebay-usage.js`: eBay API usage tracking and the self-sizing batch planner.
 - `src/offers.js`: Best Offer floor (85%) and opening offer.
 - `src/dashboard.js`: the login-only dashboard, as an HTML string with inline JS.

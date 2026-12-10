@@ -20,6 +20,15 @@ import {
 } from "./ebay-account.js";
 import { maybePruneOldData } from "./maintenance.js";
 import { photoUrls, runVerificationPanel } from "./panel.js";
+import {
+  backfillSoldRateSamples,
+  chooseSoldRate,
+  ensureSoldRateTable,
+  isCalibrationReference,
+  loadSoldRates,
+  makeSoldRateSample,
+  recordSoldRateSample,
+} from "./sold-rate.js";
 import { dealNotification, handleDeviceRequest, notifyDevices, pushConfigured, sendWatchAlerts } from "./push.js";
 import {
   CLAUDE_MODEL,
@@ -850,9 +859,9 @@ const MODEL_RESALE = [
 ).map((entry) => ({ source: entry.checked ? "eBay sold listings (used, working)" : undefined, ...entry }));
 
 // Without a sold reference, resale comes from active asking prices, which
-// run well above what items sell for (T480 listings ask EUR 257-375 but sell
-// for EUR 175). Such estimates are discounted and can reach WATCH, never BUY.
-const UNREFERENCED_SOLD_RATE = 0.8;
+// run above what items sell for. The lower quartile of asking prices is
+// multiplied by a sold rate that adjusts itself per category from models
+// that do have a sold price (see sold-rate.js).
 
 // Sold-quantity evidence (see getSoldEvidence). Sellers with many sales are
 // mostly refurbishers whose units carry a warranty, so their prices run
@@ -2529,6 +2538,11 @@ async function analyzeCandidateBatch(env, limit = 3) {
     8
   );
   const queue = await loadAnalysisQueue(env);
+  try {
+    await backfillSoldRateSamples(env);
+  } catch (error) {
+    console.error("Sold-rate backfill failed", error);
+  }
   const results = await runBalancedBatch(
     safeLimit,
     (excludedCategories) => analyzeNextCandidate(env, excludedCategories, queue),
@@ -2656,6 +2670,8 @@ async function createRuntimeTables(env) {
       error TEXT
     )
   `).run();
+
+  await ensureSoldRateTable(env);
 
   // Without these, each queue, alert, and dashboard query reads the whole
   // listings table, which exhausts D1's free daily row-read allowance.
@@ -3801,13 +3817,23 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     analysis.rejectReason = "AI comparison query omitted the seller-stated laptop model";
   }
 
+  // An AI query about a different brand or model prices the wrong item;
+  // the listing's own title is the safer query.
+  const queryMismatch = !analysis.reject && !isFlip &&
+    getComparisonQueryMismatch(listing.title, analysis.comparisonSearchQuery);
+  if (queryMismatch) {
+    analysis.comparisonQueryMismatch = queryMismatch;
+    analysis.comparisonSearchQuery = String(listing.title || "");
+  }
+
   if (!analysis.reject && analysis.comparisonSearchQuery) {
     comps = await findWorkingComparables(
       env,
       analysis.comparisonSearchQuery,
       listing.category,
       laptopModel,
-      listing.ebay_item_id
+      listing.ebay_item_id,
+      listing.title
     );
   }
 
@@ -3884,10 +3910,36 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // asked from $200.
   const referenceRejected = getReferenceRejectReason(modelResale, comps);
   if (referenceRejected) modelResale = null;
+  const askingLowerQuartile = comps.lowerQuartile || comps.conservativeResale / 0.9;
+  // A hand-checked sold price next to clean comparables teaches the rate
+  // used for models without one.
+  if (!referenceRejected && isCalibrationReference(modelResale)) {
+    try {
+      await recordSoldRateSample(env, makeSoldRateSample({
+        category: listing.category,
+        model: modelResale.model,
+        soldPrice: modelResale.resale,
+        askingLowerQuartile,
+        comparableCount: comps.count,
+        lowConfidence: comps.lowConfidence,
+      }));
+    } catch (error) {
+      console.error("Sold-rate sample failed", error);
+    }
+  }
+  let soldRate = null;
+  if (!modelResale) {
+    try {
+      soldRate = chooseSoldRate(await loadSoldRates(env), listing.category);
+    } catch (error) {
+      console.error("Sold-rate lookup failed", error);
+      soldRate = chooseSoldRate(null, listing.category);
+    }
+  }
   let ebayResale = roundMoney(
     modelResale
       ? Math.min(comps.conservativeResale, modelResale.resale)
-      : comps.conservativeResale * UNREFERENCED_SOLD_RATE
+      : comps.conservativeResale > 0 ? askingLowerQuartile * soldRate.rate : 0
   );
 
   const buyBlockedBy = [];
@@ -3969,7 +4021,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     repairRisk <= 6;
   // Most models have no sold-price reference, which kept almost every good
   // deal at WATCH. With many matching comparables (already discounted by
-  // UNREFERENCED_SOLD_RATE), Claude's match check may stand in for it.
+  // the sold rate), Claude's match check may stand in for it.
   const onlyMissingSoldReference =
     buyBlockedBy.length === 1 &&
     !modelResale &&
@@ -4197,11 +4249,18 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     buyBlockedBy,
     scamFlags: scamCheck.flags,
     comparisonSearchQuery: analysis.comparisonSearchQuery,
+    comparisonQueryMismatch: analysis.comparisonQueryMismatch || null,
     searchQueriesTried: comps.searchQueriesTried || [],
     comparableCount: comps.count,
     comparableLowConfidence: comps.lowConfidence,
     comparablePriceSpread: comps.priceSpread || 0,
     comparablePrices: comps.prices.slice(0, 10),
+    // The cheapest matches, so a wrong comparable set can be diagnosed.
+    comparableSample: (comps.comparables || []).slice(0, 5).map((item) => ({
+      title: String(item.title || "").slice(0, 80),
+      total: item.total,
+    })),
+    soldRate,
     purchaseCost,
     askingCost: listing.total_buy_cost,
     offerDeal,
@@ -4929,7 +4988,8 @@ export async function findWorkingComparables(
   searchQuery,
   category = "",
   requiredModel = null,
-  excludedItemId = null
+  excludedItemId = null,
+  listingTitle = ""
 ) {
   const accessToken = await getEbayToken(env);
   const categoryProfile = getCategoryProfile(category);
@@ -4944,6 +5004,7 @@ export async function findWorkingComparables(
     requiredModel,
     excludedItemId,
     searchQueries,
+    listingTitle,
   });
 
   // The search floor is a little under the real one so a cheap item whose
@@ -4994,12 +5055,12 @@ export async function findWorkingComparables(
   const below = await searchComparableListings(
     accessToken, activeQuery, categoryProfile, lowFloor, minimumComparablePrice);
   const belowFloor = selectComparables(below.items, {
-    originalWords, category, requiredModel, excludedItemId, searchQueries, minimumPrice: lowFloor,
+    originalWords, category, requiredModel, excludedItemId, searchQueries, minimumPrice: lowFloor, listingTitle,
   });
   if (belowFloor.count >= 3 && belowFloor.count >= best.count) {
     return {
       ...selectComparables([...below.items, ...items], {
-        originalWords, category, requiredModel, excludedItemId, searchQueries, minimumPrice: lowFloor,
+        originalWords, category, requiredModel, excludedItemId, searchQueries, minimumPrice: lowFloor, listingTitle,
       }),
       belowFloorMarket: true,
       ...(best.searchRetriedAtFloor ? { searchRetriedAtFloor: true } : {}),
@@ -5115,6 +5176,109 @@ export function titleHasModel(title, modelToken) {
 const NICER_THAN_USED_TITLE =
   /\b(?:refurbished|refurb|renewed|remanufactured|open box|brand new|new in box|new sealed|factory sealed|sealed|nib|bnib|mint in box)\b/i;
 
+// Extras that make a listing worth more than a plain used unit. A
+// comparable with one is skipped unless the listing has it too: a camera
+// body is not priced from "with 18-55mm lens" kits, a console alone not
+// from bundles with games and boxes.
+const COMPARABLE_EXTRAS = [
+  /\bbundles?\b/i,
+  /\bkit\b|\b\d{2,3}\s?-\s?\d{2,3}\s?mm\b|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,3}lens(?:es)?\b/i,
+  /\b(?:in|with|w\/)\s+(?:the\s+)?(?:original\s+|orig\s+)?box\b|\bcomplete in box\b|\bcib\b|\boriginal box\b|\bboxed\b/i,
+  /\b\d+\s+games\b|\bgames included\b|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,2}games\b/i,
+  /\b(?:2|3|4|two|three|four)\s+controllers\b/i,
+];
+
+export function hasExtrasListingLacks(comparableTitle, listingTitle) {
+  if (!listingTitle) return false;
+  return COMPARABLE_EXTRAS.some((pattern) =>
+    pattern.test(comparableTitle) && !pattern.test(listingTitle));
+}
+
+// "GR III", "A7 II", "RX100 VII": a Roman numeral after a model word is a
+// different generation at a different price. Returns word -> numeral.
+// A space or hyphen before the numeral, or none after a digit ("A7III",
+// "X100VI"); a bare word ending in "ii" ("Hawaii") is not a generation.
+const GENERATION_PATTERN = /\b([a-z0-9]+[\s-]|[a-z0-9]*\d)(ii|iii|iv|vi|vii)x?\b/gi;
+
+export function getGenerations(text) {
+  const generations = new Map();
+  for (const match of String(text || "").toLowerCase().matchAll(GENERATION_PATTERN)) {
+    const word = match[1].replace(/[^a-z0-9]/g, "");
+    if (word && word !== "mark" && word !== "mk") generations.set(word, match[2]);
+  }
+  return generations;
+}
+
+// True when the comparable is another generation of the queried model:
+// a query word followed by a numeral must match, and a query word without
+// one must not gain one ("Ricoh GR Digital" is not a $900 "GR III").
+export function isOtherGeneration(comparableTitle, queryText) {
+  const query = getGenerations(queryText);
+  const comparable = getGenerations(comparableTitle);
+  const queryWords = new Set(String(queryText || "").toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean));
+  for (const [word, numeral] of comparable) {
+    if (!queryWords.has(word)) continue;
+    if (query.get(word) !== numeral) return true;
+  }
+  for (const [word, numeral] of query) {
+    if (comparable.get(word) !== numeral) return true;
+  }
+  return false;
+}
+
+// Brands, keyed by the words that name them.
+const BRAND_BY_WORD = {
+  canon: "canon", nikon: "nikon", sony: "sony", playstation: "sony",
+  fujifilm: "fujifilm", fuji: "fujifilm", olympus: "olympus", panasonic: "panasonic",
+  lumix: "panasonic", ricoh: "ricoh", pentax: "ricoh", leica: "leica", kodak: "kodak",
+  gopro: "gopro", dji: "dji", lenovo: "lenovo", thinkpad: "lenovo", dell: "dell",
+  latitude: "dell", hp: "hp", elitebook: "hp", apple: "apple", macbook: "apple",
+  airpods: "apple", ipad: "apple", microsoft: "microsoft", xbox: "microsoft",
+  surface: "microsoft", asus: "asus", acer: "acer", samsung: "samsung",
+  nintendo: "nintendo", switch: "nintendo", sega: "sega", bose: "bose",
+  beats: "apple", sennheiser: "sennheiser", jbl: "jbl", sonos: "sonos",
+  garmin: "garmin", razer: "razer", msi: "msi", toshiba: "toshiba",
+  epson: "epson", benq: "benq", optoma: "optoma",
+};
+
+function brandsIn(text) {
+  const brands = new Set();
+  for (const word of String(text || "").toLowerCase().split(/[^a-z0-9]+/)) {
+    if (BRAND_BY_WORD[word]) brands.add(BRAND_BY_WORD[word]);
+  }
+  return brands;
+}
+
+function modelTokensIn(text) {
+  return String(text || "").toLowerCase().split(/\s+/)
+    .map((word) => word.replace(/[^a-z0-9]/g, ""))
+    .filter((word) =>
+      word.length >= 2 && /\d/.test(word) && /[a-z]/.test(word) &&
+      !/^\d+(?:gb|tb|mp|mm|x|k|p|hz|in|inch|th|nd|rd|st|w)$/.test(word) &&
+      !/^(?:i[3579]|m[1-4]|gen\d+|ddr\d|usb\d?|hdmi\d?)\w*$/.test(word) &&
+      !isSpecToken(word));
+}
+
+// Why the AI's comparison query is about a different item than the
+// listing, or null. A $12 Coolpix S3000 was priced from "Canon PowerShot
+// G12" listings at $561.
+export function getComparisonQueryMismatch(title, query) {
+  const titleBrands = brandsIn(title);
+  const queryBrands = brandsIn(query);
+  if (titleBrands.size && queryBrands.size &&
+      ![...queryBrands].some((brand) => titleBrands.has(brand))) {
+    return `comparison query names ${[...queryBrands].join("/")}, listing is ${[...titleBrands].join("/")}`;
+  }
+  const queryModels = modelTokensIn(query);
+  const titleModels = modelTokensIn(title);
+  if (queryModels.length && titleModels.length &&
+      !queryModels.some((token) => titleHasModel(title, token))) {
+    return `comparison query model ${queryModels[0]} is not in the listing title`;
+  }
+  return null;
+}
+
 // Pure matching step: decides which eBay results are the same working
 // device as the listing and turns their prices into a resale estimate.
 // minimumPrice defaults to the category's floor; the below-floor check in
@@ -5126,6 +5290,7 @@ export function selectComparables(itemSummaries, {
   excludedItemId = null,
   searchQueries = [],
   minimumPrice = null,
+  listingTitle = "",
 }) {
   const categoryProfile = getCategoryProfile(category);
   const minimumComparablePrice = minimumPrice ?? getMinimumComparablePrice(category);
@@ -5285,6 +5450,8 @@ export function selectComparables(itemSummaries, {
       const titleMark = getMarkVariant(title);
       if (titleMark !== null && titleMark !== (queryMark ?? 1)) return false;
       if (queryMark !== null && queryMark > 1 && titleMark !== queryMark) return false;
+      if (isOtherGeneration(title, matchingQuery)) return false;
+      if (hasExtrasListingLacks(title, listingTitle)) return false;
 
       if (
         requiredCategoryPattern &&
@@ -5428,6 +5595,7 @@ export function selectComparables(itemSummaries, {
     searchQueriesTried: searchQueries,
     lowConfidence,
     priceSpread,
+    lowerQuartile,
     conservativeResale: lowConfidence
       ? 0
       : roundMoney(lowerQuartile * 0.9),
