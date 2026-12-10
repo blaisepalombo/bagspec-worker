@@ -61,6 +61,11 @@ for (const age of [40, 35, 2, 1]) {
   db.prepare(`INSERT INTO scan_search_stats (scan_run_id, category, query, result_count, reported_total, fresh_count,
     new_count, saturated, scanned_at) VALUES (1, 'c', 'q', 1, 1, 1, 1, 0, ?)`).run(daysAgo(age));
 }
+db.exec(`CREATE TABLE sold_rate_samples (category TEXT NOT NULL, model TEXT NOT NULL, sample_day TEXT NOT NULL,
+  sold_price REAL NOT NULL, asking_lq REAL NOT NULL, ratio REAL NOT NULL, PRIMARY KEY (category, model, sample_day))`);
+for (const age of [70, 61, 59, 1]) {
+  db.prepare("INSERT INTO sold_rate_samples VALUES ('c', 'm', ?, 1, 1, 1)").run(daysAgo(age).slice(0, 10));
+}
 
 const row = (id) => db.prepare("SELECT * FROM listings WHERE id = ?").get(id);
 const withText = () => db.prepare("SELECT COUNT(*) AS n FROM listings WHERE description IS NOT NULL").get().n;
@@ -78,7 +83,8 @@ test("day 1 clears up to the daily cap, deletes 90-day-old passes, and trims log
   assert.ok(row(veryOldPurchase), "a listing linked to an eBay purchase is never deleted");
   assert.equal(row(veryOldBought).description, "long description", "nor is its text cleared");
 
-  assert.equal(result.runLogsRemoved, 6, "two 30+-day-old rows from each of three log tables");
+  assert.equal(result.runLogsRemoved, 8, "two 30+-day-old rows from each of three log tables, two 60+-day-old sold-rate samples");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sold_rate_samples").get().n, 2);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM cycle_runs").get().n, 2);
 });
 

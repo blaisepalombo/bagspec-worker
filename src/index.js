@@ -3823,7 +3823,15 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     getComparisonQueryMismatch(listing.title, analysis.comparisonSearchQuery);
   if (queryMismatch) {
     analysis.comparisonQueryMismatch = queryMismatch;
-    analysis.comparisonSearchQuery = String(listing.title || "");
+    const titleQuery = getTitleComparisonQuery(listing.title);
+    if (titleQuery) {
+      analysis.comparisonSearchQuery = titleQuery;
+    } else {
+      // Without a model number, "Nikon digital camera" would be priced
+      // from any Nikon.
+      analysis.reject = true;
+      analysis.rejectReason = `Can't tell which model this is (${queryMismatch})`;
+    }
   }
 
   if (!analysis.reject && analysis.comparisonSearchQuery) {
@@ -4021,7 +4029,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     repairRisk <= 6;
   // Most models have no sold-price reference, which kept almost every good
   // deal at WATCH. With many matching comparables (already discounted by
-  // the sold rate), Claude's match check may stand in for it.
+  // the sold rate, which is at most 0.72 unless the category has its own
+  // evidence, and never above 0.8), Claude's match check may stand in.
   const onlyMissingSoldReference =
     buyBlockedBy.length === 1 &&
     !modelResale &&
@@ -5182,16 +5191,29 @@ const NICER_THAN_USED_TITLE =
 // from bundles with games and boxes.
 const COMPARABLE_EXTRAS = [
   /\bbundles?\b/i,
-  /\bkit\b|\b\d{2,3}\s?-\s?\d{2,3}\s?mm\b|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,3}lens(?:es)?\b/i,
+  // "Cleaning kit" or "repair kit" is not a lens kit; "18-55" is a lens
+  // range with or without "mm" ("Nikon D3500 18-55").
+  /(?<!(?:cleaning|repair|tool|screwdriver|maintenance)\s)\bkit\b|\b\d{2,3}\s?-\s?\d{2,3}(?:\s?mm\b|(?=\s(?:lens|vr|is|stm|dc|af|f\/?\d|kit|zoom)\b))|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,3}lens(?:es)?\b/i,
   /\b(?:in|with|w\/)\s+(?:the\s+)?(?:original\s+|orig\s+)?box\b|\bcomplete in box\b|\bcib\b|\boriginal box\b|\bboxed\b/i,
   /\b\d+\s+games\b|\bgames included\b|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,2}games\b/i,
   /\b(?:2|3|4|two|three|four)\s+controllers\b/i,
 ];
 
-export function hasExtrasListingLacks(comparableTitle, listingTitle) {
+// "No box", "not in box" and "without box" say the extra is missing.
+// Also "no 18-55 lens", "without kit lens", "kit lens not included".
+const NEGATED_EXTRA =
+  /\b(?:no|not\s+in|without|w\/o|missing)\s+(?:\S+\s+){0,2}(?:box|lens|games?|controllers?|bundle|kit)\b|\b(?:(?:kit|the|original|zoom)\s+)?(?:box|lens|games?|controllers?|bundle|kit)\s+(?:not\s+included|missing|sold\s+separately)\b/gi;
+// A bare range at the end of a camera title is a kit lens ("D3500 18-55");
+// on a laptop it is memory or storage ("16-512").
+const CAMERA_END_LENS = /\b\d{2,3}\s?-\s?\d{2,3}\s*(?:$|[,/|&+])/;
+
+export function hasExtrasListingLacks(comparableTitle, listingTitle, category = "") {
   if (!listingTitle) return false;
-  return COMPARABLE_EXTRAS.some((pattern) =>
-    pattern.test(comparableTitle) && !pattern.test(listingTitle));
+  const comparable = String(comparableTitle || "").replace(NEGATED_EXTRA, " ");
+  const listing = String(listingTitle || "").replace(NEGATED_EXTRA, " ");
+  const patterns = /camera/i.test(category) ? [...COMPARABLE_EXTRAS, CAMERA_END_LENS] : COMPARABLE_EXTRAS;
+  return patterns.some((pattern) =>
+    pattern.test(comparable) && !pattern.test(listing));
 }
 
 // "GR III", "A7 II", "RX100 VII": a Roman numeral after a model word is a
@@ -5200,9 +5222,25 @@ export function hasExtrasListingLacks(comparableTitle, listingTitle) {
 // "X100VI"); a bare word ending in "ii" ("Hawaii") is not a generation.
 const GENERATION_PATTERN = /\b([a-z0-9]+[\s-]|[a-z0-9]*\d)(ii|iii|iv|vi|vii)x?\b/gi;
 
+const ARABIC_TO_ROMAN = { 2: "ii", 3: "iii", 4: "iv", 6: "vi", 7: "vii" };
+
+// One spelling per generation: "A7 Mark III", "A7M3" and "A7 III" all read
+// as "a7 iii"; "K-3" as "k3"; "G7 X" as "g7x".
+function normalizeGenerationText(text) {
+  return String(text || "").toLowerCase()
+    .replace(/\b([a-z]+)-(\d)/g, "$1$2")
+    .replace(/\b([a-z]\d+)\s+x\b/g, "$1x")
+    // Only after a model word with a digit; elsewhere getMarkVariant decides.
+    .replace(/\b([a-z0-9]*\d[a-z0-9]*)\s+(?:mark|mk)\.?\s*(ii|iii|iv|vi|vii|[2-7])\b/g,
+      (_, model, n) => `${model} ${ARABIC_TO_ROMAN[n] || n}`)
+    .replace(/\b([a-z]+\d+)\s?m([2-7])\b/g, (_, model, n) => `${model} ${ARABIC_TO_ROMAN[n] || n}`)
+    // "Z 6II", "Z 7 II": join a lone letter to its number before a numeral.
+    .replace(/\b([a-z])\s(\d{1,2})(?=\s?(?:ii|iii|iv|vi|vii)\b)/g, "$1$2");
+}
+
 export function getGenerations(text) {
   const generations = new Map();
-  for (const match of String(text || "").toLowerCase().matchAll(GENERATION_PATTERN)) {
+  for (const match of normalizeGenerationText(text).matchAll(GENERATION_PATTERN)) {
     const word = match[1].replace(/[^a-z0-9]/g, "");
     if (word && word !== "mark" && word !== "mk") generations.set(word, match[2]);
   }
@@ -5215,14 +5253,18 @@ export function getGenerations(text) {
 export function isOtherGeneration(comparableTitle, queryText) {
   const query = getGenerations(queryText);
   const comparable = getGenerations(comparableTitle);
-  const queryWords = new Set(String(queryText || "").toLowerCase()
+  const queryWords = new Set(normalizeGenerationText(queryText)
     .split(/[^a-z0-9]+/).filter(Boolean));
   for (const [word, numeral] of comparable) {
     if (!queryWords.has(word)) continue;
     if (query.get(word) !== numeral) return true;
   }
+  const ROMAN_VALUE = { ii: 2, iii: 3, iv: 4, vi: 6, vii: 7 };
   for (const [word, numeral] of query) {
-    if (comparable.get(word) !== numeral) return true;
+    if (comparable.get(word) === numeral) continue;
+    // "G7 X Digital Camera Mark II": the mark is away from the model word.
+    if (!comparable.has(word) && getMarkVariant(comparableTitle) === ROMAN_VALUE[numeral]) continue;
+    return true;
   }
   return false;
 }
@@ -5257,7 +5299,21 @@ function modelTokensIn(text) {
       word.length >= 2 && /\d/.test(word) && /[a-z]/.test(word) &&
       !/^\d+(?:gb|tb|mp|mm|x|k|p|hz|in|inch|th|nd|rd|st|w)$/.test(word) &&
       !/^(?:i[3579]|m[1-4]|gen\d+|ddr\d|usb\d?|hdmi\d?)\w*$/.test(word) &&
+      // Specs, not models: Win11, GTX1650, RTX3060, RX580, 2-in-1.
+      !/^(?:win\d+|gtx\d+|rtx\d+|rx[4-7]\d{2,3}|\d+in\d)$/.test(word) &&
       !isSpecToken(word));
+}
+
+// Seller words that say nothing about which item it is.
+const TITLE_SELLER_NOISE =
+  /\b(?:as[- ]is|for parts(?:\s*(?:\/|or|&)\s*repairs?)?|parts\s*(?:\/|or|&)\s*repairs?|parts only|for repair|please read|read description|read desc|read|untested|not tested|broken|not working|damaged?|mint|nice|great|excellent|rare|look|wow)\b/gi;
+
+// The listing's own title as a comparison query, or null when it has no
+// model number to search for.
+export function getTitleComparisonQuery(title) {
+  const query = String(title || "").replace(/[*!]+/g, " ").replace(TITLE_SELLER_NOISE, " ")
+    .replace(/\s+/g, " ").trim();
+  return modelTokensIn(query).length ? query : null;
 }
 
 // Why the AI's comparison query is about a different item than the
@@ -5451,7 +5507,7 @@ export function selectComparables(itemSummaries, {
       if (titleMark !== null && titleMark !== (queryMark ?? 1)) return false;
       if (queryMark !== null && queryMark > 1 && titleMark !== queryMark) return false;
       if (isOtherGeneration(title, matchingQuery)) return false;
-      if (hasExtrasListingLacks(title, listingTitle)) return false;
+      if (hasExtrasListingLacks(title, listingTitle, category)) return false;
 
       if (
         requiredCategoryPattern &&

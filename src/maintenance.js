@@ -12,6 +12,7 @@
 //
 // BUY/WATCH deals, the current queue, and any listing linked to My flips or
 // an eBay purchase are never touched.
+import { SOLD_RATE_SAMPLE_DAYS, ensureSoldRateTable } from "./sold-rate.js";
 import { ensureEbayTables } from "./ebay-account.js";
 
 export const TEXT_DAYS = 14;
@@ -111,6 +112,12 @@ async function pruneRunLogs(env, now) {
     `).bind(...cutoff, MAX_LOG_ROWS).run();
     removed += Number(result.meta?.changes || 0);
   }
+  // Rates use the last 60 days of sold-rate samples; older ones are dead weight.
+  await ensureSoldRateTable(env);
+  const samples = await env.DB.prepare(
+    `DELETE FROM sold_rate_samples WHERE sample_day < date(?, '-${SOLD_RATE_SAMPLE_DAYS} days')`
+  ).bind(now).run();
+  removed += Number(samples.meta?.changes || 0);
   return removed;
 }
 

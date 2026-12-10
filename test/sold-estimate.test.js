@@ -17,6 +17,7 @@ import {
 import {
   getComparisonQueryMismatch,
   getGenerations,
+  getTitleComparisonQuery,
   hasExtrasListingLacks,
   isOtherGeneration,
   selectComparables,
@@ -55,33 +56,42 @@ test("with no samples, the old 72% rate is used", () => {
 
 test("a category with enough samples from enough models uses its own median", () => {
   const rows = [
-    { category: "Game Consoles", model: "Switch Lite", ratio: 0.82 },
-    { category: "Game Consoles", model: "Switch Lite", ratio: 0.86 },
-    { category: "Game Consoles", model: "PS4 Slim", ratio: 0.85 },
-    { category: "Game Consoles", model: "Xbox One S", ratio: 0.8 },
-    { category: "Game Consoles", model: "PS4 Slim", ratio: 0.84 },
-  ];
+    ["Switch Lite", 0.74], ["Switch Lite", 0.76], ["PS4 Slim", 0.75], ["PS4 Slim", 0.77],
+    ["Xbox One S", 0.7], ["Xbox One S", 0.72], ["Switch OLED", 0.78], ["Switch OLED", 0.8],
+  ].map(([model, ratio]) => ({ category: "Game Consoles", model, ratio }));
+  // Per-model medians 0.75, 0.76, 0.71, 0.79 -> median 0.755.
   assert.deepEqual(chooseSoldRate(computeSoldRates(rows), "game consoles"),
-    { rate: 0.84, basis: "category", samples: 5 });
+    { rate: 0.755, basis: "category", samples: 8 });
 });
 
-test("a thin category falls back to the all-category median", () => {
+test("one model seen many times counts once", () => {
   const rows = [
-    ...[0.85, 0.86, 0.84, 0.85, 0.83].map((ratio, i) => ({ category: "Business Laptops", model: `T${i}`, ratio })),
-    { category: "Headphones", model: "XM5", ratio: 0.98 },
-    { category: "Headphones", model: "XM5", ratio: 0.97 },
-    { category: "Headphones", model: "QC45", ratio: 0.9 },
+    ...Array.from({ length: 10 }, () => ({ category: "Headphones", model: "XM5", ratio: 0.95 })),
+    { category: "Headphones", model: "QC45", ratio: 0.7 },
+    { category: "Headphones", model: "AirPods Max", ratio: 0.7 },
+    { category: "Headphones", model: "Beats Studio", ratio: 0.7 },
   ];
-  const choice = chooseSoldRate(computeSoldRates(rows), "Headphones");
-  assert.equal(choice.basis, "all categories");
-  assert.equal(choice.rate, 0.855);
+  assert.equal(computeSoldRates(rows).categories.headphones.rate, 0.7);
+});
+
+test("a category without its own evidence is never valued above the default", () => {
+  // Real case (Dec 10): 12 samples from laptops, consoles and headphones
+  // pooled to 0.833 and raised every camera's resale by about 16%.
+  const rows = [["A", 0.86], ["B", 0.84], ["C", 0.85], ["D", 0.83], ["E", 0.8]]
+    .map(([model, ratio]) => ({ category: "Game Consoles", model, ratio }));
+  assert.deepEqual(chooseSoldRate(computeSoldRates(rows), "Cameras"),
+    { rate: DEFAULT_SOLD_RATE, basis: "default", samples: 0 });
+  const strict = [["A", 0.66], ["B", 0.68], ["C", 0.67], ["D", 0.7], ["E", 0.69]]
+    .map(([model, ratio]) => ({ category: "Business Laptops", model, ratio }));
+  assert.deepEqual(chooseSoldRate(computeSoldRates(strict), "Cameras"),
+    { rate: 0.68, basis: "all categories", samples: 5 });
 });
 
 test("measured rates stay within safe bounds", () => {
-  const high = Array.from({ length: 8 }, (_, i) => ({ category: "Cameras", model: `m${i}`, ratio: 1.0 }));
-  assert.equal(chooseSoldRate(computeSoldRates(high), "Cameras").rate, 0.9);
+  const high = Array.from({ length: 8 }, (_, i) => ({ category: "Cameras", model: `m${i}`, ratio: 0.95 }));
+  assert.equal(chooseSoldRate(computeSoldRates(high), "Cameras").rate, 0.8);
   const low = Array.from({ length: 8 }, (_, i) => ({ category: "Cameras", model: `m${i}`, ratio: 0.45 }));
-  assert.equal(chooseSoldRate(computeSoldRates(low), "Cameras").rate, 0.65);
+  assert.equal(chooseSoldRate(computeSoldRates(low), "Cameras").rate, 0.45, "strong evidence of low sales is believed");
 });
 
 test("samples from wrong comparables or thin data are not recorded", () => {
@@ -92,6 +102,7 @@ test("samples from wrong comparables or thin data are not recorded", () => {
   assert.equal(makeSoldRateSample({ ...base, soldPrice: 95, askingLowerQuartile: 110, comparableCount: 4 }), null);
   assert.equal(makeSoldRateSample({ ...base, soldPrice: 95, askingLowerQuartile: 110, lowConfidence: true }), null);
   assert.equal(makeSoldRateSample({ ...base, soldPrice: 95, askingLowerQuartile: 110 }).ratio, 0.864);
+  assert.equal(makeSoldRateSample({ ...base, soldPrice: 108, askingLowerQuartile: 110 }), null, "over 0.95");
 });
 
 test("only hand-checked sold prices calibrate the rate", () => {
@@ -116,11 +127,12 @@ test("one sample per model per day, and the cache refreshes on a new sample", as
   const sample = (model, ratio) => ({ category: "Cameras", model, soldPrice: ratio * 100, askingLowerQuartile: 100, ratio });
   await recordSoldRateSample(env, sample("A", 0.8), day);
   await recordSoldRateSample(env, sample("A", 0.9), day);
-  for (const [model, ratio] of [["B", 0.82], ["C", 0.84], ["D", 0.86], ["E", 0.88]]) {
+  for (const [model, ratio] of [["B", 0.7], ["C", 0.72], ["D", 0.74], ["E", 0.76], ["F", 0.78], ["G", 0.62], ["H", 0.64]]) {
     await recordSoldRateSample(env, sample(model, ratio), day);
   }
   const rates = await loadSoldRates(env);
-  assert.deepEqual(rates.categories.cameras, { rate: 0.86, samples: 5 });
+  // A's second sample replaced its first: 8 rows, one per model.
+  assert.deepEqual(rates.categories.cameras, { rate: 0.73, samples: 8, models: 8 });
 });
 
 test("the backfill seeds samples once from past analyses", async () => {
@@ -207,4 +219,44 @@ test("selectComparables prices a plain body from plain bodies", () => {
   });
   assert.deepEqual(result.prices, [420, 440, 450]);
   assert.equal(result.lowerQuartile, 420);
+});
+
+test("one generation spelled several ways is the same generation", () => {
+  for (const title of ["Sony a7 Mark III body", "Sony A7M3 Full Frame", "Sony A7 III", "Sony A7III"]) {
+    assert.equal(isOtherGeneration(title, "sony a7 iii"), false, title);
+    assert.equal(isOtherGeneration(title, "sony a7 mark iii"), false, title);
+  }
+  assert.equal(isOtherGeneration("Canon G7 X Mark II", "canon g7x ii"), false);
+  assert.equal(isOtherGeneration("Canon PowerShot G7 X Digital Camera Mark II", "Canon G7 X Mark II compact camera"), false);
+  assert.equal(isOtherGeneration("Pentax K-3 III body", "Pentax K3 III"), false);
+  assert.equal(isOtherGeneration("Sony A7 II body", "sony a7 iii"), true);
+  assert.equal(isOtherGeneration("Sony RX100 III", "Sony RX100 M3"), false);
+  assert.equal(isOtherGeneration("Sony RX100 compact", "Sony RX100 M3"), true);
+  assert.equal(isOtherGeneration("Sony A7 III", "Sony A7 M3 body"), false);
+  assert.equal(isOtherGeneration("Nikon Z 6II body", "Nikon Z6 II"), false);
+  assert.equal(isOtherGeneration("Apple MacBook Air M2 13in", "MacBook Air M2"), false);
+  assert.equal(isOtherGeneration("Grand Theft Auto IV Xbox 360", "Xbox 360 console"), false);
+});
+
+test("the title fallback drops seller noise and needs a model number", () => {
+  assert.equal(getTitleComparisonQuery("AS IS - Sony WH-1000XM4 Headphones Broken Hinge"), "- Sony WH-1000XM4 Headphones Hinge");
+  assert.equal(getTitleComparisonQuery("*FOR PARTS* Nikon Coolpix S3000 12MP"), "Nikon Coolpix S3000 12MP");
+  assert.equal(getTitleComparisonQuery("Nikon digital camera for parts"), null);
+  assert.equal(getTitleComparisonQuery("Lenovo Yoga laptop Win11 i7"), null);
+  assert.equal(getTitleComparisonQuery("ASUS TUF Gaming laptop GTX1650 i5"), null);
+  assert.equal(getTitleComparisonQuery("HP 2-in-1 laptop touchscreen"), null);
+  assert.ok(getTitleComparisonQuery("Sony RX100 III camera"), "RX100 is a camera model, not an AMD GPU");
+});
+
+test("kit and box edge cases", () => {
+  const body = "Nikon D3500 DSLR body only";
+  assert.equal(hasExtrasListingLacks("Nikon D3500 18-55", body, "Cameras"), true);
+  assert.equal(hasExtrasListingLacks("Asus Vivobook 15 X515 16-512", "Asus Vivobook 15 X515", "Laptops"), false);
+  assert.equal(hasExtrasListingLacks("Nikon D3500 with 18-55mm VR Lens Kit", "Nikon D3500 body (no 18-55 lens)", "Cameras"), true, "body-only listing skips kit comps");
+  assert.equal(hasExtrasListingLacks("Nikon D3500 with 18-55mm VR Lens Kit", "Nikon D3500 body, kit lens not included", "Cameras"), true);
+  assert.equal(hasExtrasListingLacks("Nikon D3500 w/ 18-55 VR", body), true);
+  assert.equal(hasExtrasListingLacks("HP Pavilion 15-1234 laptop", "HP Pavilion laptop"), false);
+  assert.equal(hasExtrasListingLacks("Bose SoundLink Flex Speaker - cleaning kit", "Bose SoundLink Flex"), false);
+  assert.equal(hasExtrasListingLacks("Switch Lite not in box", "Switch Lite drift"), false);
+  assert.equal(hasExtrasListingLacks("Switch Lite in box", "Switch Lite, no box"), true);
 });
