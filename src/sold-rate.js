@@ -15,15 +15,17 @@ export const DEFAULT_SOLD_RATE = 0.72;
 // were the wrong (nicer) items; above, asking prices would be taken at face
 // value.
 export const SOLD_RATE_MIN = 0.65;
-export const SOLD_RATE_MAX = 0.9;
+// A guess must stay below a hand-checked sold price, which is valued at up
+// to 0.9 of the lower quartile; 0.8 keeps a penalty for being an estimate.
+export const SOLD_RATE_MAX = 0.8;
 // A sample outside this range means the comparables were the wrong items
 // (a $180 "PS5" lower quartile against a $430 sold price), not a real ratio.
 const SAMPLE_MIN_RATIO = 0.4;
-const SAMPLE_MAX_RATIO = 1.0;
-const CATEGORY_MIN_SAMPLES = 5;
-const CATEGORY_MIN_MODELS = 3;
-const OVERALL_MIN_SAMPLES = 8;
-const SAMPLE_WINDOW_DAYS = 60;
+const SAMPLE_MAX_RATIO = 0.95;
+const CATEGORY_MIN_SAMPLES = 8;
+const CATEGORY_MIN_MODELS = 4;
+const OVERALL_MIN_MODELS = 5;
+export const SOLD_RATE_SAMPLE_DAYS = 60;
 const CACHE_MS = 60 * 60 * 1000;
 const BACKFILL_EVENT = "sold-rate-backfill-v1";
 
@@ -64,35 +66,46 @@ function clampRate(value) {
 }
 
 // rows: [{ category, model, ratio }] -> rates per category and overall.
+// Each model's own median counts once, so a model seen every day can't
+// outvote the rest, and one noisy day can't swing a model.
 export function computeSoldRates(rows) {
   const byCategory = {};
   for (const row of rows || []) {
     const ratio = Number(row.ratio);
     if (!(ratio > 0)) continue;
     const key = String(row.category || "").toLowerCase();
-    (byCategory[key] ||= { ratios: [], models: new Set() });
-    byCategory[key].ratios.push(ratio);
-    byCategory[key].models.add(String(row.model || "").toLowerCase());
+    const model = String(row.model || "").toLowerCase();
+    const group = (byCategory[key] ||= { samples: 0, models: new Map() });
+    group.samples += 1;
+    if (!group.models.has(model)) group.models.set(model, []);
+    group.models.get(model).push(ratio);
   }
   const categories = {};
+  const allModelRates = [];
   for (const [key, group] of Object.entries(byCategory)) {
-    if (group.ratios.length >= CATEGORY_MIN_SAMPLES && group.models.size >= CATEGORY_MIN_MODELS) {
-      categories[key] = { rate: clampRate(median(group.ratios)), samples: group.ratios.length };
+    const modelRates = [...group.models.values()].map(median);
+    allModelRates.push(...modelRates);
+    if (group.samples >= CATEGORY_MIN_SAMPLES && modelRates.length >= CATEGORY_MIN_MODELS) {
+      categories[key] = { rate: clampRate(median(modelRates)), samples: group.samples, models: modelRates.length };
     }
   }
-  const all = Object.values(byCategory).flatMap((group) => group.ratios);
-  const overall = all.length >= OVERALL_MIN_SAMPLES
-    ? { rate: clampRate(median(all)), samples: all.length }
+  const overall = allModelRates.length >= OVERALL_MIN_MODELS
+    ? { rate: clampRate(median(allModelRates)), models: allModelRates.length }
     : null;
   return { categories, overall };
 }
 
-// The rate to use for one listing, and why.
+// The rate to use for one listing, and why. A category with no evidence of
+// its own can only be made stricter by other categories, never looser:
+// the models with sold prices are the popular, easy-to-price ones, and a
+// long-tail camera sells further below its asking prices.
 export function chooseSoldRate(rates, category) {
   const key = String(category || "").toLowerCase();
   const own = rates?.categories?.[key];
   if (own) return { rate: own.rate, basis: "category", samples: own.samples };
-  if (rates?.overall) return { rate: rates.overall.rate, basis: "all categories", samples: rates.overall.samples };
+  if (rates?.overall && rates.overall.rate < DEFAULT_SOLD_RATE) {
+    return { rate: rates.overall.rate, basis: "all categories", samples: rates.overall.models };
+  }
   return { rate: DEFAULT_SOLD_RATE, basis: "default", samples: 0 };
 }
 
@@ -133,7 +146,7 @@ export async function loadSoldRates(env, now = Date.now()) {
   const { results } = await env.DB.prepare(
     `SELECT category, model, ratio FROM sold_rate_samples
       WHERE sample_day >= date('now', ?)`
-  ).bind(`-${SAMPLE_WINDOW_DAYS} days`).all();
+  ).bind(`-${SOLD_RATE_SAMPLE_DAYS} days`).all();
   const rates = computeSoldRates(results || []);
   cachedRates = { rates, expiresAt: now + CACHE_MS };
   return rates;
@@ -146,6 +159,11 @@ export async function backfillSoldRateSamples(env) {
     "SELECT 1 FROM system_events WHERE event_key = ?"
   ).bind(BACKFILL_EVENT).first();
   if (done) return 0;
+  // Marked before running: a failure partway must not rerun this ~22k-row
+  // read on every five-minute cycle. Samples then accrue normally.
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO system_events (event_key) VALUES (?)"
+  ).bind(BACKFILL_EVENT).run();
   const { results } = await env.DB.prepare(
     `SELECT category,
             json_extract(reasoning, '$.modelSoldReference') AS ref,
@@ -186,8 +204,5 @@ export async function backfillSoldRateSamples(env) {
     await recordSoldRateSample(env, sample, row.day);
     saved += 1;
   }
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO system_events (event_key) VALUES (?)"
-  ).bind(BACKFILL_EVENT).run();
   return saved;
 }
