@@ -5193,20 +5193,26 @@ const COMPARABLE_EXTRAS = [
   /\bbundles?\b/i,
   // "Cleaning kit" or "repair kit" is not a lens kit; "18-55" is a lens
   // range with or without "mm" ("Nikon D3500 18-55").
-  /(?<!(?:cleaning|repair|tool|screwdriver|maintenance)\s)\bkit\b|\b\d{2,3}\s?-\s?\d{2,3}(?:\s?mm\b|(?=\s*(?:$|[,/|&+]|\s(?:lens|vr|is|stm|dc|af|f\/?\d|kit|zoom)\b)))|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,3}lens(?:es)?\b/i,
+  /(?<!(?:cleaning|repair|tool|screwdriver|maintenance)\s)\bkit\b|\b\d{2,3}\s?-\s?\d{2,3}(?:\s?mm\b|(?=\s(?:lens|vr|is|stm|dc|af|f\/?\d|kit|zoom)\b))|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,3}lens(?:es)?\b/i,
   /\b(?:in|with|w\/)\s+(?:the\s+)?(?:original\s+|orig\s+)?box\b|\bcomplete in box\b|\bcib\b|\boriginal box\b|\bboxed\b/i,
   /\b\d+\s+games\b|\bgames included\b|\b(?:with|w\/|\+)\s+(?:\S+\s+){0,2}games\b/i,
   /\b(?:2|3|4|two|three|four)\s+controllers\b/i,
 ];
 
 // "No box", "not in box" and "without box" say the extra is missing.
-const NEGATED_EXTRA = /\b(?:no|not\s+in|without|w\/o|missing)\s+(?:the\s+)?(?:original\s+)?(?:box|lens|games?|controllers?|bundle|kit)\b/gi;
+// Also "no 18-55 lens", "without kit lens", "kit lens not included".
+const NEGATED_EXTRA =
+  /\b(?:no|not\s+in|without|w\/o|missing)\s+(?:\S+\s+){0,2}(?:box|lens|games?|controllers?|bundle|kit)\b|\b(?:(?:kit|the|original|zoom)\s+)?(?:box|lens|games?|controllers?|bundle|kit)\s+(?:not\s+included|missing|sold\s+separately)\b/gi;
+// A bare range at the end of a camera title is a kit lens ("D3500 18-55");
+// on a laptop it is memory or storage ("16-512").
+const CAMERA_END_LENS = /\b\d{2,3}\s?-\s?\d{2,3}\s*(?:$|[,/|&+])/;
 
-export function hasExtrasListingLacks(comparableTitle, listingTitle) {
+export function hasExtrasListingLacks(comparableTitle, listingTitle, category = "") {
   if (!listingTitle) return false;
   const comparable = String(comparableTitle || "").replace(NEGATED_EXTRA, " ");
   const listing = String(listingTitle || "").replace(NEGATED_EXTRA, " ");
-  return COMPARABLE_EXTRAS.some((pattern) =>
+  const patterns = /camera/i.test(category) ? [...COMPARABLE_EXTRAS, CAMERA_END_LENS] : COMPARABLE_EXTRAS;
+  return patterns.some((pattern) =>
     pattern.test(comparable) && !pattern.test(listing));
 }
 
@@ -5227,7 +5233,9 @@ function normalizeGenerationText(text) {
     // Only after a model word with a digit; elsewhere getMarkVariant decides.
     .replace(/\b([a-z0-9]*\d[a-z0-9]*)\s+(?:mark|mk)\.?\s*(ii|iii|iv|vi|vii|[2-7])\b/g,
       (_, model, n) => `${model} ${ARABIC_TO_ROMAN[n] || n}`)
-    .replace(/\b([a-z]+\d+)m([2-7])\b/g, (_, model, n) => `${model} ${ARABIC_TO_ROMAN[n] || n}`);
+    .replace(/\b([a-z]+\d+)\s?m([2-7])\b/g, (_, model, n) => `${model} ${ARABIC_TO_ROMAN[n] || n}`)
+    // "Z 6II", "Z 7 II": join a lone letter to its number before a numeral.
+    .replace(/\b([a-z])\s(\d{1,2})(?=\s?(?:ii|iii|iv|vi|vii)\b)/g, "$1$2");
 }
 
 export function getGenerations(text) {
@@ -5291,6 +5299,8 @@ function modelTokensIn(text) {
       word.length >= 2 && /\d/.test(word) && /[a-z]/.test(word) &&
       !/^\d+(?:gb|tb|mp|mm|x|k|p|hz|in|inch|th|nd|rd|st|w)$/.test(word) &&
       !/^(?:i[3579]|m[1-4]|gen\d+|ddr\d|usb\d?|hdmi\d?)\w*$/.test(word) &&
+      // Specs, not models: Win11, GTX1650, RTX3060, RX580, 2-in-1.
+      !/^(?:win\d+|gtx\d+|rtx\d+|rx[4-7]\d{2,3}|\d+in\d)$/.test(word) &&
       !isSpecToken(word));
 }
 
@@ -5497,7 +5507,7 @@ export function selectComparables(itemSummaries, {
       if (titleMark !== null && titleMark !== (queryMark ?? 1)) return false;
       if (queryMark !== null && queryMark > 1 && titleMark !== queryMark) return false;
       if (isOtherGeneration(title, matchingQuery)) return false;
-      if (hasExtrasListingLacks(title, listingTitle)) return false;
+      if (hasExtrasListingLacks(title, listingTitle, category)) return false;
 
       if (
         requiredCategoryPattern &&

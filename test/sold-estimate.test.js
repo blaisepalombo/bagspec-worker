@@ -91,7 +91,7 @@ test("measured rates stay within safe bounds", () => {
   const high = Array.from({ length: 8 }, (_, i) => ({ category: "Cameras", model: `m${i}`, ratio: 0.95 }));
   assert.equal(chooseSoldRate(computeSoldRates(high), "Cameras").rate, 0.8);
   const low = Array.from({ length: 8 }, (_, i) => ({ category: "Cameras", model: `m${i}`, ratio: 0.45 }));
-  assert.equal(chooseSoldRate(computeSoldRates(low), "Cameras").rate, 0.65);
+  assert.equal(chooseSoldRate(computeSoldRates(low), "Cameras").rate, 0.45, "strong evidence of low sales is believed");
 });
 
 test("samples from wrong comparables or thin data are not recorded", () => {
@@ -230,6 +230,11 @@ test("one generation spelled several ways is the same generation", () => {
   assert.equal(isOtherGeneration("Canon PowerShot G7 X Digital Camera Mark II", "Canon G7 X Mark II compact camera"), false);
   assert.equal(isOtherGeneration("Pentax K-3 III body", "Pentax K3 III"), false);
   assert.equal(isOtherGeneration("Sony A7 II body", "sony a7 iii"), true);
+  assert.equal(isOtherGeneration("Sony RX100 III", "Sony RX100 M3"), false);
+  assert.equal(isOtherGeneration("Sony RX100 compact", "Sony RX100 M3"), true);
+  assert.equal(isOtherGeneration("Sony A7 III", "Sony A7 M3 body"), false);
+  assert.equal(isOtherGeneration("Nikon Z 6II body", "Nikon Z6 II"), false);
+  assert.equal(isOtherGeneration("Apple MacBook Air M2 13in", "MacBook Air M2"), false);
   assert.equal(isOtherGeneration("Grand Theft Auto IV Xbox 360", "Xbox 360 console"), false);
 });
 
@@ -237,11 +242,18 @@ test("the title fallback drops seller noise and needs a model number", () => {
   assert.equal(getTitleComparisonQuery("AS IS - Sony WH-1000XM4 Headphones Broken Hinge"), "- Sony WH-1000XM4 Headphones Hinge");
   assert.equal(getTitleComparisonQuery("*FOR PARTS* Nikon Coolpix S3000 12MP"), "Nikon Coolpix S3000 12MP");
   assert.equal(getTitleComparisonQuery("Nikon digital camera for parts"), null);
+  assert.equal(getTitleComparisonQuery("Lenovo Yoga laptop Win11 i7"), null);
+  assert.equal(getTitleComparisonQuery("ASUS TUF Gaming laptop GTX1650 i5"), null);
+  assert.equal(getTitleComparisonQuery("HP 2-in-1 laptop touchscreen"), null);
+  assert.ok(getTitleComparisonQuery("Sony RX100 III camera"), "RX100 is a camera model, not an AMD GPU");
 });
 
 test("kit and box edge cases", () => {
   const body = "Nikon D3500 DSLR body only";
-  assert.equal(hasExtrasListingLacks("Nikon D3500 18-55", body), true);
+  assert.equal(hasExtrasListingLacks("Nikon D3500 18-55", body, "Cameras"), true);
+  assert.equal(hasExtrasListingLacks("Asus Vivobook 15 X515 16-512", "Asus Vivobook 15 X515", "Laptops"), false);
+  assert.equal(hasExtrasListingLacks("Nikon D3500 with 18-55mm VR Lens Kit", "Nikon D3500 body (no 18-55 lens)", "Cameras"), true, "body-only listing skips kit comps");
+  assert.equal(hasExtrasListingLacks("Nikon D3500 with 18-55mm VR Lens Kit", "Nikon D3500 body, kit lens not included", "Cameras"), true);
   assert.equal(hasExtrasListingLacks("Nikon D3500 w/ 18-55 VR", body), true);
   assert.equal(hasExtrasListingLacks("HP Pavilion 15-1234 laptop", "HP Pavilion laptop"), false);
   assert.equal(hasExtrasListingLacks("Bose SoundLink Flex Speaker - cleaning kit", "Bose SoundLink Flex"), false);

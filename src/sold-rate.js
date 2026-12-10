@@ -14,7 +14,9 @@ export const DEFAULT_SOLD_RATE = 0.72;
 // Never trust a measured rate outside these bounds: below, the comparables
 // were the wrong (nicer) items; above, asking prices would be taken at face
 // value.
-export const SOLD_RATE_MIN = 0.65;
+// Low is the safe direction: a category whose own evidence says items sell
+// at half of asking is valued that way (matches the sample filter below).
+export const SOLD_RATE_MIN = 0.4;
 // A guess must stay below a hand-checked sold price, which is valued at up
 // to 0.9 of the lower quartile; 0.8 keeps a penalty for being an estimate.
 export const SOLD_RATE_MAX = 0.8;
