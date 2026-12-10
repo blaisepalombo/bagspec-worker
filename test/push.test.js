@@ -25,7 +25,7 @@ const p8 = `-----BEGIN PRIVATE KEY-----\n${pkcs8.match(/.{1,64}/g).join("\n")}\n
 
 const db = new DatabaseSync(":memory:");
 db.exec(readFileSync(new URL("../migrations/0001_initial.sql", import.meta.url), "utf8"));
-db.exec("ALTER TABLE listings ADD COLUMN deal_type TEXT; ALTER TABLE listings ADD COLUMN seller TEXT; ALTER TABLE listings ADD COLUMN item_creation_date TEXT;");
+db.exec("ALTER TABLE listings ADD COLUMN deal_type TEXT; ALTER TABLE listings ADD COLUMN seller TEXT; ALTER TABLE listings ADD COLUMN item_creation_date TEXT; ALTER TABLE listings ADD COLUMN source TEXT NOT NULL DEFAULT 'ebay';");
 const env = {
   DB: fakeD1(db), BAGSPEC_ADMIN_KEY: "k",
   APNS_KEY_ID: "KEY1234567", APNS_TEAM_ID: "AG4SK353YX", APNS_PRIVATE_KEY: p8,

@@ -27,7 +27,7 @@ const VOTE_PROPERTIES = {
   reason: { type: "string" },
 };
 
-const SHARED_RULES = `You are one reviewer on a panel that checks used-electronics deals for a reseller in Rexburg, Idaho, who buys on eBay and fixes or resells the items. A wrong approval costs them real money; a missed deal costs nothing. Other reviewers check the other questions, so judge only yours. Use only what is in the listing and photos; never invent facts. confidence is 0-100 that your verdict is right. Write reason in one or two plain sentences.`;
+const SHARED_RULES = `You are one reviewer on a panel that checks used-electronics deals for a reseller in Rexburg, Idaho, who buys on eBay or locally on Facebook Marketplace and fixes or resells the items. A wrong approval costs them real money; a missed deal costs nothing. Other reviewers check the other questions, so judge only yours. Use only what is in the listing and photos; never invent facts. confidence is 0-100 that your verdict is right. Write reason in one or two plain sentences.`;
 
 export const IDENTITY_SCHEMA = {
   type: "object",
@@ -86,7 +86,7 @@ const SCAM_PROMPT = `${SHARED_RULES}
 
 Your question: is this listing likely fake, a replica, stolen, bait, or not as described?
 
-Signs: a price far below what genuine units sell for (the comparables' prices are given), especially for often-faked items (AirPods, Beats, Bose, Sony headphones, Apple products, branded chargers); stock or catalog photos instead of the real item; photos that do not match the title; "replica", "1:1", "AAA", "one of one", "read description" with nothing to read; a description that only repeats the title; a new seller with no feedback; no returns together with other signs; asking to pay or talk outside eBay; locked devices (iCloud, activation, BIOS, account locks). Private sellers who simply take no returns are normal on their own.`;
+Signs: a price far below what genuine units sell for (the comparables' prices are given), especially for often-faked items (AirPods, Beats, Bose, Sony headphones, Apple products, branded chargers); stock or catalog photos instead of the real item; photos that do not match the title; "replica", "1:1", "AAA", "one of one", "read description" with nothing to read; a description that only repeats the title; a new seller with no feedback; no returns together with other signs; on eBay listings, asking to pay or talk outside eBay (on Facebook Marketplace, cash or Venmo at pickup and messaging the seller are normal); locked devices (iCloud, activation, BIOS, account locks). Private sellers who simply take no returns are normal on their own.`;
 
 export function photoUrls(details = {}, fallbackImageUrl = null) {
   const urls = Array.isArray(details.imageUrls) && details.imageUrls.length
@@ -111,6 +111,9 @@ function describe(context) {
     price: listing.price,
     totalBuyCost: context.purchaseCost,
     itemSpecifics: details.itemSpecifics || {},
+    marketplace: details.source === "facebook"
+      ? `Facebook Marketplace, local pickup${details.pickup?.distanceMiles != null ? ` ${details.pickup.distanceMiles} mi away` : ""}; BagSpec assumes the buyer meets the seller, tests it and pays at pickup (veto if the listing says it ships or wants payment first)${details.croppedPhotos ? "; photos are square crops of the middle and may hide the edges" : ""}`
+      : "eBay",
     returnsAccepted: details.returnsAccepted ?? null,
     seller: details.seller || null,
     photoCount: details.imageCount ?? null,
@@ -179,7 +182,10 @@ export async function askReviewer(client, { name, system, schema, payload, photo
       throw new Error(`did not finish (${message?.stop_reason || "no response"})`);
     }
     const vote = validateVote(JSON.parse(textOf(message)), schema);
-    return { reviewer: name, status: "done", photosUsed, ...vote, usage };
+    // Photos were sent but could not be loaded (an expired Facebook
+    // photo link, or a host that refuses the fetch).
+    const photosDropped = photos.length > 0 && !photosUsed;
+    return { reviewer: name, status: "done", photosUsed, photosDropped, ...vote, usage };
   } catch (error) {
     return {
       reviewer: name,
@@ -265,6 +271,9 @@ export function decidePanel(votes, math, thresholds) {
     ...doubts.map((vote) => `${vote.reviewer} has doubts: ${vote.reason}`),
   ];
   if (price?.status === "done" && !price.approvedForBuy) buyBlockers.push("price check did not approve a BUY");
+  // A reviewer that judged from the text alone has not seen the item.
+  const blind = done.filter((vote) => vote.photosDropped).map((vote) => vote.reviewer);
+  if (blind.length) buyBlockers.push(`photos could not be loaded, so ${blind.join(" and ")} judged from the text only`);
   if (adjusted.profit < thresholds.buyProfit || adjusted.roiPercent < thresholds.buyRoi) {
     buyBlockers.push(`realistic profit $${adjusted.profit.toFixed(2)} (${adjusted.roiPercent}% return) is under the BUY bar`);
   }
@@ -317,6 +326,11 @@ export async function runVerificationPanel(client, context, math, thresholds, { 
   const votes = await Promise.all(asks);
   const costUsd = votes.reduce((sum, vote) => sum + estimateCostUsd(PANEL_MODEL, vote.usage), 0);
   const result = decidePanel(votes, math, thresholds);
+  // Nobody has seen the item (Muse sent no photo link).
+  if (!photos.length && result.decision === "buy") {
+    result.decision = "watch";
+    result.reasons = [...result.reasons, "no photos of the item to check"];
+  }
   return {
     ...result,
     costUsd,

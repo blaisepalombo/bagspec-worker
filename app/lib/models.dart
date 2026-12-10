@@ -67,6 +67,9 @@ class Deal {
   final bool bought;
 
   bool get isAuction => dealType == 'auction';
+  /// A Facebook Marketplace local pickup (no shipping or tax; the trip
+  /// cost is in [shipping]).
+  bool get isFacebook => (itemUrl ?? '').startsWith('https://www.facebook.com/');
   bool get isBuy => recommendation == 'BUY';
   bool get ended => endsAt != null && endsAt!.isBefore(DateTime.now());
 

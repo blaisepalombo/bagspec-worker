@@ -129,7 +129,7 @@ const goodAnswers = {
 const context = {
   listing: { title: "Nikon D750 body", dealType: "repair", category: "Cameras", details: {} },
   comparables: [{ title: "Nikon D750", total: 420 }, { title: "Nikon D750 body", total: 430 }, { title: "Nikon D750 DSLR", total: 440 }],
-  photos: [], purchaseCost: 40, partsCost: 25, ebayResale: 300, estimatedProfit: 150,
+  photos: ["https://i.ebayimg.com/images/g/a/s-l500.jpg"], purchaseCost: 40, partsCost: 25, ebayResale: 300, estimatedProfit: 150,
 };
 
 test("the full panel runs four reviewers on a repair and three on a flip", async () => {

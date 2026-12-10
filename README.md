@@ -153,6 +153,35 @@ The following secrets stay in Cloudflare and must never be committed:
 - `EBAY_RUNAME` (optional; turns on "Connect eBay" in My flips)
 - `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY` (optional; iPhone push for the
   app in `app/`, see `app/README.md`)
+- `INTAKE_KEY` (optional; turns on Facebook Marketplace intake, see below)
+
+## Facebook Marketplace (through Muse)
+
+Meta's Muse agent checks Facebook Marketplace near Rexburg and emails each
+new listing to the owner with the subject `[BagSpec FB] $<price> - <title>`
+and fixed lines (`Title:`, `Price:`, `Location and distance:`, `Posted:`,
+`Link:`, `Item ID:`, `Photo:`, `More photos:`, `Condition / fault ...:`,
+`Full description:`, `Why it matched:`). Muse only finds and emails; it
+never messages sellers or buys.
+
+A Google Apps Script in the owner's Google account
+(`scripts/gmail-intake.gs`, setup steps at the top of the file) sends
+those emails every 10 minutes to `POST /api/intake/email` with the
+`X-Intake-Key` header. `src/intake.js` reads them; BagSpec stores each one
+with `source = 'facebook'` and analyzes it like an eBay listing, except:
+
+- the cost is the price plus a round-trip pickup at $0.30 a mile (40 miles
+  if unknown), with no shipping and no sales tax;
+- payment at pickup (cash, Venmo, Zelle) is normal, but a seller who wants
+  to ship, take a deposit or be paid first is rejected as a likely scam;
+- the risk reserve is at least $12 (no eBay buyer protection), and a deal
+  with no loadable photos is at most WATCH;
+- at most 60 new listings a day are accepted.
+
+Muse's "Why it matched" line is never read, so its opinion can't sway the
+price check. Set the key with `npx wrangler secret put INTAKE_KEY` (a long
+random value) and put the same value in the script's `BAGSPEC_INTAKE_KEY`
+property. Change both together to rotate it.
 
 ## Connected eBay account
 

@@ -20,8 +20,10 @@ class DealDetailScreen extends StatelessWidget {
         fields: [
           FormFieldSpec('purchasePrice', deal.isAuction ? 'Winning bid' : 'Price paid',
               money: true, required: true, initial: deal.isAuction ? null : moneyText(deal.price)),
-          FormFieldSpec('inboundShipping', 'Shipping paid', money: true, initial: moneyText(deal.shipping)),
-          const FormFieldSpec('salesTax', 'Sales tax', money: true, hint: 'Blank = estimate 6%'),
+          FormFieldSpec('inboundShipping', deal.isFacebook ? 'Pickup trip (gas)' : 'Shipping paid', money: true, initial: moneyText(deal.shipping)),
+          deal.isFacebook
+              ? FormFieldSpec('salesTax', 'Sales tax', money: true, initial: moneyText(0), hint: 'None on a local private sale')
+              : const FormFieldSpec('salesTax', 'Sales tax', money: true, hint: 'Blank = estimate 6%'),
           const FormFieldSpec('partsCost', 'Parts bought so far', money: true),
           const FormFieldSpec('notes', 'Notes', hint: 'e.g. ordered a hinge from Amazon'),
         ],
@@ -41,10 +43,11 @@ class DealDetailScreen extends StatelessWidget {
 
   Future<void> _openOnEbay(BuildContext context) async {
     final url = Uri.tryParse(deal.itemUrl ?? '');
-    final ok = url != null && url.host.endsWith('ebay.com') &&
+    final ok = url != null && url.scheme == 'https' &&
+        (url.host.endsWith('ebay.com') || url.host == 'facebook.com' || url.host.endsWith('.facebook.com')) &&
         await launchUrl(url, mode: LaunchMode.externalApplication);
     if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open eBay.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the listing.')));
     }
   }
 
@@ -60,8 +63,8 @@ class DealDetailScreen extends StatelessWidget {
         if (deal.offerNeeded && deal.suggestedOffer != null)
           ('Offer up to', money(deal.suggestedOffer)),
       ],
-      ('Shipping', money(deal.shipping)),
-      ('Tax (est.)', money(deal.tax)),
+      if (deal.isFacebook) ('Pickup trip (gas)', money(deal.shipping)) else ('Shipping', money(deal.shipping)),
+      if (!deal.isFacebook) ('Tax (est.)', money(deal.tax)),
       ('All-in cost', money(deal.totalBuyCost)),
       if (deal.partsCost != null) ('Parts (est.)', money(deal.partsCost)),
       if (deal.resaleLocal != null) ('Resale locally', money(deal.resaleLocal)),
@@ -126,7 +129,7 @@ class DealDetailScreen extends StatelessWidget {
           FilledButton.icon(
             onPressed: deal.itemUrl == null ? null : () => _openOnEbay(context),
             icon: const Icon(Icons.open_in_new),
-            label: const Text('Open on eBay'),
+            label: Text(deal.isFacebook ? 'Open on Facebook (local pickup)' : 'Open on eBay'),
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
           ),
           if (api != null && !deal.bought) ...[

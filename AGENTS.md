@@ -19,6 +19,7 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 - `src/offers.js`: Best Offer floor (85%) and opening offer.
 - `src/dashboard.js`: the login-only dashboard, as an HTML string with inline JS.
 - `src/push.js`: Apple push notifications.
+- `src/intake.js`: reads listings emailed in from other marketplaces (Facebook Marketplace through Muse); `scripts/gmail-intake.gs` posts them from the owner's Gmail to `POST /api/intake/email`. Listings have a `source` column (`ebay` or `facebook`).
 - `app/`: Flutter iPhone app, shipped to TestFlight by a GitHub Action.
 - `test/`: `node --test` suites. Most use a fake D1 built on `node:sqlite`.
 - `migrations/`, `wrangler.jsonc`: D1 schema and Worker config (`BUY_BUDGET_USD` is set there).
