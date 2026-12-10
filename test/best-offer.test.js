@@ -153,7 +153,8 @@ test("a scan searches Best Offer listings just over budget and keeps those that 
     for (let tries = 0; tries < 40 && !cameraScanned; tries += 1) {
       const before = offerFilters.length;
       const response = await worker.fetch(new Request("https://bagspec.com/scan", {
-        headers: { Authorization: "Basic " + btoa("bagspec:k") },
+        method: "POST",
+        headers: { Authorization: "Basic " + btoa("bagspec:k"), "Content-Type": "application/json" },
       }), env);
       const body = await response.json();
       assert.ok(!body.error, JSON.stringify(body));
@@ -176,7 +177,8 @@ test("a scan searches Best Offer listings just over budget and keeps those that 
 
     // Enrichment must pick up the over-budget offer listing and keep it.
     const enriched = await (await worker.fetch(new Request("https://bagspec.com/enrich", {
-      headers: { Authorization: "Basic " + btoa("bagspec:k") },
+      method: "POST",
+      headers: { Authorization: "Basic " + btoa("bagspec:k"), "Content-Type": "application/json" },
     }), env)).json();
     assert.ok(!enriched.error, JSON.stringify(enriched));
     const after = db.prepare("SELECT analysis_status, total_buy_cost FROM listings WHERE ebay_item_id = 'v1|501|0'").get();

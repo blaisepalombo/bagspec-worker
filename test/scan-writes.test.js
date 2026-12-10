@@ -48,8 +48,8 @@ globalThis.fetch = async (input) => {
 };
 
 const env = { DB: fakeD1(), EBAY_CLIENT_ID: "id", EBAY_CLIENT_SECRET: "secret", BAGSPEC_ADMIN_KEY: "k" };
-const admin = { Authorization: "Basic " + btoa("bagspec:k") };
-const scan = async () => (await worker.fetch(new Request("https://bagspec.com/scan", { headers: admin }), env)).json();
+const admin = { Authorization: "Basic " + btoa("bagspec:k"), "Content-Type": "application/json" };
+const scan = async () => (await worker.fetch(new Request("https://bagspec.com/scan", { method: "POST", headers: admin }), env)).json();
 
 test("a scan only inserts listings it has not seen before", async () => {
   const first = await scan();
