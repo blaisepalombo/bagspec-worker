@@ -26,11 +26,27 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 ## Working rules
 
 - **Every change goes through a PR. Merging to `main` auto-deploys** to production through Cloudflare Workers Builds in about 30 seconds. There is no staging, so only merge when the owner says to.
-- Before opening a PR, run `npm test` and `npm run check`. Add tests for new behavior.
+- Before opening a PR, run `npm test` and `npm run check` (CI runs both on every PR; `check` syntax-checks every file in `src/`). Add tests for new behavior.
 - `src/dashboard.js` builds the page script inside a template literal. A `\'` there breaks the whole page. A test checks that the script parses.
 - Stage only what you changed (`git add src test ...`). `.claude/` and `.dev.vars` are local only. Never commit secrets.
 - Keep D1 queries cheap. `listings` has about 70k rows, so avoid full scans. `cycle_runs`, `ebay_call_counts`, `claude_spend` and `scan_search_stats` (filtered by date) are cheap to read. Read production data with `npx wrangler d1 execute bagspec-production --remote --json --command "..."` (keep the SQL on one line).
 - Efficiency: search before opening large files (index.js is ~4,000 lines), read only what's needed, and don't rerun successful commands without a reason.
+
+## Quality bar
+
+The goal is the best possible deal finder, not just working code. Every change that affects deals follows these steps:
+
+1. **Measure first.** Before changing deal logic, pull production numbers that show the problem: verdict counts, why deals were passed, real listings that went wrong. Put them in the PR under "Evidence". Don't tune on a hunch. On Dec 10, data showed the sold-price discount was not the main blocker; unknown faults and wrong comparables were.
+2. **Specialist review before asking to merge.** Run separate reviewer agents in parallel, each with one role and a written brief:
+   - **Logic:** bugs, regex false positives on real eBay titles, edge cases, anything that can throw mid-analysis.
+   - **Money math:** can this create a fake deal or hide a real one? Check its interaction with fees, shipping, the $150 budget, auction max bids, Best Offer and the BUY gates.
+   - **Operations / data:** D1 rows read and written, eBay calls, Claude spend, failure and retry behavior, fresh-database setup.
+   - **Product** (for anything the owner sees): is it clear, actionable, and something a paying user would want?
+
+   Reviewers report only verified findings with a concrete scenario. Fix them, or explain in the PR why not, before asking the owner to merge. One reviewer's opinion is never the final word.
+3. **Plain-language PR.** Use the PR template: what changes for the owner, the evidence, which reviewers ran, and what to check after merging.
+4. **Check after deploy.** After a merge, confirm that the next `cycle_runs` row has no error and that the change shows up in the data (new table rows, new reasoning fields, shifted verdict counts). Report what you saw, not what should have happened.
+5. **Guard against fake deals.** The worst failure is a confident BUY that loses money. A change that loosens an estimate must ship with whatever keeps it honest (example: #91 shipped the learned sold rate together with the comparables fix).
 
 ## Limits that shape the design
 
@@ -39,10 +55,11 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 - **Claude: about $10 a month** (`CLAUDE_MONTHLY_BUDGET_USD`), plus at most 30 verification panels a day (`CLAUDE_DAILY_CALL_LIMIT`, about 4-5 cents each).
 - **Budget: $150 all-in per item.** The BUY bar depends on the item's own cost.
 
-## Where things stand (Nov 17, 2026)
+## Where things stand (Dec 10, 2026)
 
 - **Roadmap:** GitHub project #3, "BagSpec roadmap" (`gh project item-list 3 --owner @me`). "What's next" means read this board.
-- **Waiting on eBay:** the Application Growth Check (#57), which asked for 15,000 calls a day. It was submitted Nov 14. Once approved, batches grow on their own, and #64 (more sold-price evidence) can start.
-- **Next code task:** #66. Comparables should skip nicer listings (boxed, refurbished, bundles) and price from the right cluster. Inflated comparables are why estimates and offers look better than they are.
-- **Results so far:** about 600–900 analyses a day, a few WATCH a week, and no BUY yet. Most "deals" don't clear eBay fees once resale is judged realistically.
-- **Recently shipped:** queue fixes (#52–#55), the eBay usage card (#58), the login-only dashboard, scam guards (#11), the $150 budget (#65), self-sizing batches (#69, #70) and the 85% offer floor (#73).
+- **Waiting on eBay:** the Application Growth Check (#57, asked for 15,000 calls a day, submitted Nov 14). eBay's Dec 7 reply only said it is still being checked. Follow up around Dec 15. Don't build sold-price tracking from ended listings until eBay answers the permission question (API License §9.5 and §8.1(d)).
+- **Next code tasks:** #79 (CSRF on admin links) and #80 (auction max bids too high), then #81–#84. What's left of #66 is wrong price clusters, like a ThinkPad T580 priced from $800+ listings. Each analysis now saves `comparableSample` to help diagnose these.
+- **More sources:** Facebook Marketplace through Meta's Muse (#86) and KSL saved-search email alerts (#89). Both arrive by email, so they share one intake pipeline.
+- **Results:** Nov 30–Dec 10 had 6,260 analyses, 1 WATCH and no BUY. Most listings can't make money at any realistic price. Of the passes that looked profitable, 190 had an unknown fault (low repair odds), and some had wrong comparables.
+- **Recently shipped:** the four-reviewer verification panel (#75), the recheck queue (#76), search and filter fixes (#77), sold-reference guards (#78), and the learned sold rate plus comparable fixes (#91).
