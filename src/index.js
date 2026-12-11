@@ -4428,7 +4428,10 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // capped daily, so spend them only on listings that could still reach
   // BUY: a confirmed repair type, and a cost that clears the WATCH bar at
   // the asking-price estimate.
+  // A set priced from a cheaper cluster after it was too spread out is
+  // never a BUY (getPriceClusterBuyBlock), so it spends no lookups.
   const couldReachBuy = (isFlip || referencePartsCost !== null) &&
+    !comps.priceCluster?.rescuedLowConfidence &&
     purchaseCost + partsCost <=
       maxViableBuyCost(comps.conservativeResale, listing.category);
   if (!modelResale && !analysis.reject && comps.count >= 3 && !comps.lowConfidence &&
@@ -4449,7 +4452,9 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   const askingLowerQuartile = comps.lowerQuartile || comps.conservativeResale / 0.9;
   // A hand-checked sold price next to clean comparables teaches the rate
   // used for models without one.
-  if (!referenceRejected && isCalibrationReference(modelResale)) {
+  // Not from a cheaper price cluster: that lower quartile is picked to be
+  // low, and would teach a rate that inflates every other model.
+  if (!referenceRejected && !comps.priceCluster && isCalibrationReference(modelResale)) {
     try {
       await recordSoldRateSample(env, makeSoldRateSample({
         category: listing.category,
@@ -4486,6 +4491,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     buyBlockedBy.push(`scam warning signs: ${scamCheck.flags.join(", ")}`);
   const categoryBuyBlock = getCategoryBuyBlock(listing.category);
   if (categoryBuyBlock) buyBlockedBy.push(categoryBuyBlock);
+  const priceClusterBuyBlock = getPriceClusterBuyBlock(comps);
+  if (priceClusterBuyBlock) buyBlockedBy.push(priceClusterBuyBlock);
   let localResale = roundMoney(
     ebayResale * getLocalResaleRate(listing.category)
   );
@@ -4832,7 +4839,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       : analysis.reject && analysis.rejectReason && recommendation === "PASS"
         ? `${finalExplanation} Rejected: ${analysis.rejectReason}.`
         : finalExplanation + claudeNote)
-  ) + offerNote + getUnsaidGenerationNote(listing.title, listing.category);
+  ) + offerNote + getUnsaidGenerationNote(listing.title, listing.category) +
+    (comps.count >= 3 && !comps.lowConfidence ? getPriceClusterNote(comps) : "");
 
   // The most BagSpec suggests spending: the max bid or offer, or the price.
   const plannedSpend = (isAuction || offerDeal) && Number(auctionMaxBid) > 0
@@ -4858,6 +4866,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     comparableLowConfidence: comps.lowConfidence,
     comparablePriceSpread: comps.priceSpread || 0,
     comparablePrices: comps.prices.slice(0, 10),
+    // Set when the comparables split and the cheaper group set the price.
+    comparablePriceCluster: comps.priceCluster || null,
     // The cheapest matches, so a wrong comparable set can be diagnosed.
     comparableSample: (comps.comparables || []).slice(0, 5).map((item) => ({
       title: String(item.title || "").slice(0, 80),
@@ -5152,7 +5162,7 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
   // Often-faked items (earbuds) count a low price on its own everywhere.
   const fakeProne = Boolean(getCategoryProfile(listing.category)?.lowPriceIsSuspect);
   if ((trustProblem || local || fakeProne) && prices.length >= 3) {
-    const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
+    const lowerQuartile = getScamReferenceLowerQuartile(comps);
     const share = Number(listing.total_buy_cost) / lowerQuartile;
     if (lowerQuartile > 0 && share < 0.7) {
       flag(2, `priced at ${Math.round(share * 100)}% of what working ones ask`);
@@ -5164,9 +5174,8 @@ export function getScamCheck({ listing, details = {}, comps = null, isFlip = fal
 // A working flip asking under half of the comparables lower quartile (a
 // larger share for often-faked categories).
 export function getTooCheapReason(buyCost, comps, ratio = TOO_CHEAP_RATIO) {
-  const prices = comps?.prices || [];
-  if (prices.length < 3) return null;
-  const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
+  const lowerQuartile = getScamReferenceLowerQuartile(comps);
+  if (!(lowerQuartile > 0)) return null;
   const share = Number(ratio) > 0 ? Number(ratio) : TOO_CHEAP_RATIO;
   if (!(lowerQuartile > 0) || Number(buyCost) >= lowerQuartile * share) return null;
   const portion = share === 0.5 ? "half" : `${Math.round(share * 100)}%`;
@@ -5890,6 +5899,41 @@ export function isOtherGeneration(comparableTitle, queryText) {
   return false;
 }
 
+// Refurbishers list one machine in many configurations ("8-32GB RAM
+// 128GB-2TB SSD") at retail prices: a $172 ThinkPad T580 was priced from
+// $804-$976 listings like these and called "too cheap to be real". A used
+// unit sells for far less, so they are not comparables.
+export const CONFIGURABLE_SPEC_RANGE =
+  // RAM ranges are written without spaces ("8-32GB"); "PS4 - 500GB" is a
+  // model and its storage, not a range.
+  /\b(?:4|8|12|16|24|32)-(?:16|24|32|40|48|64)\s?gb\b|\b(?:64|120|128|240|250|256|480|500|512)\s?gb(?:-|\s+to\s+)[1-8]\s?tb\b|\bup\s+to\s+\d+\s?gb\s+(?:of\s+)?(?:ram|memory|ddr\d?)\b/i;
+
+// Pricier versions sold under the same name: "G7 X" (a $500 2014 camera)
+// is not the 2006 "G7", a "New 3DS XL" is not a "3DS". A comparable that
+// is one of these and the listing does not say so is a nicer item.
+const PRICIER_CONSOLE_VARIANTS = [
+  // Only the 3DS: every 2DS XL is a "New" one, often listed without it.
+  { family: /\b3ds\b/i, variant: /\bnew\s+(?:nintendo\s+)?3ds\b/i },
+  { family: /\b[23]ds\b/i, variant: /\b[23]ds\s+(?:xl|ll)\b/i },
+  { family: /\bgame\s*boy\b|\bgba\b/i, variant: /\b(?:advance\s+sp|gba\s+sp|game\s*boy\s+micro|ags-\d{3}|oxy-\d{3})\b/i },
+  { family: /\bswitch\b/i, variant: /(?<!\b(?:not|non|no)[\s-])\boled\b|\bheg-\d{3}\b/i },
+  { family: /\b(?:ps[45]|playstation\s*[45])\b/i, variant: /\b(?:ps[45]|playstation\s*[45])\s+pro\b(?!\s+controller)/i },
+];
+
+export function isPricierVariant(comparableTitle, listingText, category = "") {
+  const comparable = String(comparableTitle || "");
+  const listing = String(listingText || "");
+  // "G7 X", "G9X", "G1 X": the listing's model word plus a lone X.
+  const listingWords = new Set(normalizeGenerationText(listing).split(/[^a-z0-9]+/).filter(Boolean));
+  for (const word of normalizeGenerationText(comparable).split(/[^a-z0-9]+/)) {
+    const match = word.match(/^([a-z]\d{1,3})x$/);
+    if (match && listingWords.has(match[1]) && !listingWords.has(word)) return true;
+  }
+  if (String(category).toLowerCase() !== "game consoles") return false;
+  return PRICIER_CONSOLE_VARIANTS.some(({ family, variant }) =>
+    family.test(listing) && variant.test(comparable) && !variant.test(listing));
+}
+
 // Brands, keyed by the words that name them.
 const BRAND_BY_WORD = {
   canon: "canon", nikon: "nikon", sony: "sony", playstation: "sony",
@@ -6220,6 +6264,8 @@ export function selectComparables(itemSummaries, {
       if (titleMark !== null && titleMark !== (queryMark ?? 1)) return false;
       if (queryMark !== null && queryMark > 1 && titleMark !== queryMark) return false;
       if (isOtherGeneration(title, matchingQuery)) return false;
+      if (isPricierVariant(title, `${matchingQuery} ${listingTitle}`, category)) return false;
+      if (CONFIGURABLE_SPEC_RANGE.test(title)) return false;
       if (hasExtrasListingLacks(title, listingTitle, category)) return false;
 
       if (
@@ -6310,24 +6356,44 @@ export function selectComparables(itemSummaries, {
     )
     .sort((a, b) => a.total - b.total);
 
-  // Remove extreme low and high prices after filtering.
-  let cleanedItems = comparableItems;
+  // Today's pricing over every comparable. It stays the reference for the
+  // scam checks, so picking a cheaper cluster never makes a fake look real.
+  const market = summarizeComparablePrices(comparableItems);
+  let chosen = market;
+  let priceCluster = null;
 
-  if (comparableItems.length >= 5) {
-    const middleIndex = Math.floor(
-      comparableItems.length / 2
-    );
-
-    const median = comparableItems[middleIndex].total;
-
-    cleanedItems = comparableItems.filter(
-      (item) =>
-        item.total >= median * 0.5 &&
-        item.total <= median * 1.75
-    );
+  // Comparables often split into two groups: used units and refurbished or
+  // nicer ones (a ThinkPad T580 at $250 used and $800+ refurbished). The
+  // median trim below then throws out the used group when it is the
+  // smaller one. Price from the cheaper group when it is big enough, but
+  // only when that lowers the estimate or the whole set was too spread
+  // out to price (then BUY is blocked, see getPriceClusterBuyBlock).
+  // When the listing is the nicer version ("G7 X", "New 3DS XL"), the
+  // cheaper group can be the older model: keep today's pricing then.
+  const listingText = `${matchingQuery} ${listingTitle}`;
+  const cheaper = getCheaperPriceCluster(comparableItems);
+  const cheaperIsOlderModel = Boolean(cheaper) && cheaper.items.some((item) =>
+    isPricierVariant(listingText, item.title, category));
+  if (cheaper && !cheaperIsOlderModel) {
+    const clustered = summarizeComparablePrices(cheaper.items);
+    const marketUnpriceable = market.prices.length < 3 || market.lowConfidence;
+    if (clustered.prices.length >= 3 && !clustered.lowConfidence &&
+        (marketUnpriceable || clustered.lowerQuartile < market.lowerQuartile)) {
+      chosen = clustered;
+      priceCluster = {
+        // The group as priced (after its own outlier trim), so the note
+        // matches the comparable count in the explanation.
+        cheaperCount: clustered.prices.length,
+        cheaperHigh: clustered.prices.at(-1),
+        pricierCount: comparableItems.length - cheaper.items.length,
+        pricierLow: comparableItems[cheaper.items.length].total,
+        marketLowerQuartile: market.lowerQuartile || null,
+        rescuedLowConfidence: marketUnpriceable,
+      };
+    }
   }
 
-  const prices = cleanedItems.map((item) => item.total);
+  const { cleanedItems, prices, lowerQuartile, priceSpread, lowConfidence } = chosen;
 
   if (prices.length < 3) {
     return {
@@ -6341,35 +6407,99 @@ export function selectComparables(itemSummaries, {
     };
   }
 
-  const lowerQuartileIndex = Math.floor(
-    (prices.length - 1) * 0.25
-  );
-
-  const upperQuartileIndex = Math.floor(
-    (prices.length - 1) * 0.75
-  );
-
-  const lowerQuartile = prices[lowerQuartileIndex];
-  const upperQuartile = prices[upperQuartileIndex];
-  const priceSpread =
-    lowerQuartile > 0
-      ? roundMoney(upperQuartile / lowerQuartile)
-      : 99;
-  const lowConfidence = priceSpread > 1.65;
-
   return {
-    count: prices.length,
+    // A cheaper group trimmed around its own median can keep a cheap
+    // listing the full set dropped; it must not count past the full set
+    // toward the 8-comparable BUY gate.
+    count: priceCluster && !priceCluster.rescuedLowConfidence
+      ? Math.min(prices.length, market.prices.length)
+      : prices.length,
     prices,
     comparables: cleanedItems.slice(0, 10),
     searchQueriesTried: searchQueries,
     lowConfidence,
     priceSpread,
     lowerQuartile,
+    // The lower quartile over every comparable, before a cluster was picked.
+    marketLowerQuartile: market.lowerQuartile || null,
+    priceCluster,
     conservativeResale: lowConfidence
       ? 0
       : roundMoney(lowerQuartile * 0.9),
     salesSample: pickSpread(cleanedItems, SOLD_EVIDENCE_LISTINGS_PER_MODEL),
   };
+}
+
+// The trimmed prices, quartiles and spread of comparables sorted by total.
+function summarizeComparablePrices(sortedItems) {
+  // Remove extreme low and high prices after filtering.
+  let cleanedItems = sortedItems;
+  if (sortedItems.length >= 5) {
+    const median = sortedItems[Math.floor(sortedItems.length / 2)].total;
+    cleanedItems = sortedItems.filter(
+      (item) => item.total >= median * 0.5 && item.total <= median * 1.75
+    );
+  }
+  const prices = cleanedItems.map((item) => item.total);
+  if (prices.length < 3) {
+    return { cleanedItems, prices, lowerQuartile: 0, priceSpread: 0, lowConfidence: true };
+  }
+  const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
+  const upperQuartile = prices[Math.floor((prices.length - 1) * 0.75)];
+  const priceSpread = lowerQuartile > 0 ? roundMoney(upperQuartile / lowerQuartile) : 99;
+  return { cleanedItems, prices, lowerQuartile, priceSpread, lowConfidence: priceSpread > 1.65 };
+}
+
+// A jump this large between neighbouring prices splits two groups.
+export const PRICE_CLUSTER_GAP = 1.6;
+const PRICE_CLUSTER_MIN_ITEMS = 3;
+// The cheaper group must be at least this share of all comparables, so
+// three stray cheap listings under 100 real ones cannot price an item.
+const PRICE_CLUSTER_MIN_SHARE = 0.25;
+
+// The cheapest group of comparables (sorted by total) when there is a
+// clear jump above it and it is big enough to price from, or null.
+export function getCheaperPriceCluster(sortedItems) {
+  const items = sortedItems || [];
+  for (let i = 1; i < items.length; i++) {
+    if (!(items[i - 1].total > 0)) continue;
+    if (items[i].total / items[i - 1].total < PRICE_CLUSTER_GAP) continue;
+    // Too small: keep looking, so one stray cheap listing under the used
+    // group does not hand the price back to the pricier group.
+    if (i < PRICE_CLUSTER_MIN_ITEMS || i < items.length * PRICE_CLUSTER_MIN_SHARE) continue;
+    return { items: items.slice(0, i) };
+  }
+  return null;
+}
+
+// Priced from the cheaper of two groups when the whole set was too spread
+// out to price: fine for WATCH, but a person checks it before buying.
+export function getPriceClusterBuyBlock(comps) {
+  const cluster = comps?.priceCluster;
+  if (!cluster?.rescuedLowConfidence) return null;
+  return `asking prices split into two groups (${describePriceGroups(cluster)}); priced from the cheaper group, so confirm this unit matches those before buying`;
+}
+
+// "4 up to $260, 6 from $810".
+function describePriceGroups(cluster) {
+  return `${cluster.cheaperCount} up to $${Math.round(cluster.cheaperHigh)}, ${cluster.pricierCount} from $${Math.round(cluster.pricierLow)}`;
+}
+
+// "Comparables split ..." for the explanation, or "".
+export function getPriceClusterNote(comps) {
+  const cluster = comps?.priceCluster;
+  // A rescued set says this in its BUY block already.
+  if (!cluster || cluster.rescuedLowConfidence) return "";
+  return ` Comparables split into two price groups (${describePriceGroups(cluster)}); priced from the cheaper group. The pricier ones are often refurbished, higher-spec or a newer version; if this one matches them, it is worth more.`;
+}
+
+// The lower quartile scam checks compare a price against: never below the
+// one over every comparable, so a cheaper cluster does not hide a fake.
+export function getScamReferenceLowerQuartile(comps) {
+  const prices = comps?.prices || [];
+  if (prices.length < 3) return 0;
+  const lowerQuartile = prices[Math.floor((prices.length - 1) * 0.25)];
+  return Math.max(lowerQuartile, Number(comps?.marketLowerQuartile) || 0);
 }
 
 // Spec numbers such as 20.1MP, 18-55mm, 60Hz, 4K or 1080p are shared by
