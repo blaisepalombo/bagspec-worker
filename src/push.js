@@ -159,6 +159,17 @@ const watchNote = (listing) => listing.category === "Earbuds"
   ? " · fakes are common: check the serial and pair it first"
   : " · check it before buying";
 
+// " · stretch: over your usual $150" when the deal costs more than the
+// usual budget (saved in the analysis notes).
+export function stretchNote(listing) {
+  try {
+    const stretch = JSON.parse(listing.reasoning || "{}")?.stretchBuy;
+    return stretch ? ` · stretch: over your usual ${money(stretch.usualBudget)}` : "";
+  } catch {
+    return "";
+  }
+}
+
 export function dealNotification(listing) {
   const pickup = localPickupOf(listing);
   if (pickup) {
@@ -168,7 +179,7 @@ export function dealNotification(listing) {
       kind: watch ? "watch" : "buy",
       message: {
         title: `${watch ? "WATCH" : "BUY"} (FB pickup): ${String(listing.title || "").slice(0, 80)}`,
-        body: `${money(listing.price)} asking${where ? ` · ${where}` : ""} · est. ${money(listing.estimated_profit)} profit${watch ? watchNote(listing) : " · test it before paying"}`,
+        body: `${money(listing.price)} asking${where ? ` · ${where}` : ""} · est. ${money(listing.estimated_profit)} profit${stretchNote(listing)}${watch ? watchNote(listing) : " · test it before paying"}`,
         data: { dealId: listing.id, url: listing.item_url || null },
       },
     };
@@ -187,7 +198,7 @@ export function dealNotification(listing) {
     kind: watch ? "watch" : auction ? "auctions" : "buy",
     message: {
       title: `${label}: ${String(listing.title || "").slice(0, 90)}`,
-      body: `${price} · est. ${money(listing.estimated_profit)} profit${watch ? watchNote(listing) : ""}`,
+      body: `${price} · est. ${money(listing.estimated_profit)} profit${stretchNote(listing)}${watch ? watchNote(listing) : ""}`,
       data: { dealId: listing.id, url: listing.item_url || null },
     },
   };
