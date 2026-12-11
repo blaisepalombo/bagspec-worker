@@ -26,12 +26,13 @@ BagSpec is a Cloudflare Worker (`bagspec-ebay`, served at bagspec.com) that scan
 
 ## Working rules
 
+- **Never open, or ask to merge, a deal-logic PR without the four specialist reviewers (logic, money math, operations/data, product) having run in parallel. List them and their findings in the PR.** This is not optional, even for small changes. Deal logic is anything that can change a verdict, an estimate, a max bid or offer, or which listings are compared. See "Quality bar" step 2 for the roles.
 - **Every change goes through a PR. Merging to `main` auto-deploys** to production through Cloudflare Workers Builds in about 30 seconds. There is no staging, so only merge when the owner says to.
 - Before opening a PR, run `npm test` and `npm run check` (CI runs both on every PR; `check` syntax-checks every file in `src/`). Add tests for new behavior.
 - `src/dashboard.js` builds the page script inside a template literal. A `\'` there breaks the whole page. A test checks that the script parses.
 - Stage only what you changed (`git add src test ...`). `.claude/` and `.dev.vars` are local only. Never commit secrets.
-- Keep D1 queries cheap. `listings` has about 70k rows, so avoid full scans. `cycle_runs`, `ebay_call_counts`, `claude_spend` and `scan_search_stats` (filtered by date) are cheap to read. Read production data with `npx wrangler d1 execute bagspec-production --remote --json --command "..."` (keep the SQL on one line).
-- Efficiency: search before opening large files (index.js is ~4,000 lines), read only what's needed, and don't rerun successful commands without a reason.
+- Keep D1 queries cheap. `listings` has about 117k rows (Dec 10), so avoid full scans; filter by a recent `id` range (ids are about 1,650,000 on Nov 27). Some old `reasoning` values are not JSON, so wrap `json_extract` queries with `json_valid(reasoning)`. `cycle_runs`, `ebay_call_counts`, `claude_spend` and `scan_search_stats` (filtered by date) are cheap to read. Read production data with `npx wrangler d1 execute bagspec-production --remote --json --command "..."` (keep the SQL on one line).
+- Efficiency: search before opening large files (index.js is ~6,800 lines), read only what's needed, and don't rerun successful commands without a reason.
 
 ## Quality bar
 
@@ -54,13 +55,13 @@ The goal is the best possible deal finder, not just working code. Every change t
 - **eBay Browse API: 5,000 calls a day.** This is the real ceiling. Batches size themselves to the calls left (`getCycleCallBudget`), and each `cycle_runs.summary` records how its batches were sized, for example `"batch": "ebay 3780/5000, 5/4"`. eBay's Marketplace Insights (sold prices) is partner-only and was declined, so resale is estimated from asking prices unless a model has a sold-price reference.
 - **Cloudflare: Workers Paid** (since Nov 16, 2026), so the free plan's 50-requests-per-run and daily D1 caps no longer apply.
 - **Claude: about $10 a month** (`CLAUDE_MONTHLY_BUDGET_USD`), plus at most 30 verification panels a day (`CLAUDE_DAILY_CALL_LIMIT`, about 4-5 cents each).
-- **Budget: $150 all-in per item.** The BUY bar depends on the item's own cost.
+- **Budget: $150 all-in per item, stretching to $300** (`BUY_STRETCH_USD`) when the profit is worth it: a stretch BUY needs $75+ profit, a model sold-price reference and 80%+ repair success. The BUY bar depends on the item's own cost.
 
 ## Where things stand (Dec 10, 2026)
 
 - **Roadmap:** GitHub project #3, "BagSpec roadmap" (`gh project item-list 3 --owner @me`). "What's next" means read this board.
 - **Waiting on eBay:** the Application Growth Check (#57, asked for 15,000 calls a day, submitted Nov 14). eBay's Dec 7 reply only said it is still being checked. Follow up around Dec 15. Don't build sold-price tracking from ended listings until eBay answers the permission question (API License §9.5 and §8.1(d)).
-- **Next code tasks:** #79 (CSRF on admin links) and #80 (auction max bids too high), then #81–#84. What's left of #66 is wrong price clusters, like a ThinkPad T580 priced from $800+ listings. Each analysis now saves `comparableSample` to help diagnose these.
-- **More sources:** Facebook Marketplace through Meta's Muse (#86) and KSL saved-search email alerts (#89). Both arrive by email, so they share one intake pipeline.
-- **Results:** Nov 30–Dec 10 had 6,260 analyses, 1 WATCH and no BUY. Most listings can't make money at any realistic price. Of the passes that looked profitable, 190 had an unknown fault (low repair odds), and some had wrong comparables.
-- **Recently shipped:** the four-reviewer verification panel (#75), the recheck queue (#76), search and filter fixes (#77), sold-reference guards (#78), and the learned sold rate plus comparable fixes (#91).
+- **Next code tasks:** #81–#84. #66 (comparables) is in review: wrong price clusters and nicer comparables. Each analysis saves `comparableSample` (the 5 cheapest comparable titles) and, when the comparables split, `comparablePriceCluster`, to diagnose new cases.
+- **More sources:** Facebook Marketplace through Meta's Muse (#86, shipped in #96; #98 prices a listing by the model in its description when the title has none) and KSL saved-search email alerts (#89). Both arrive by email, so they share one intake pipeline.
+- **Results:** Nov 30–Dec 10 had 6,260 analyses, 1 WATCH and no BUY. As of Dec 10 there has never been a panel-verified BUY: the only BUY (Oct 25) was a likely-fake AirPods Max at $64, before the panel existed. The last WATCH was Nov 30. Most listings can't make money at any realistic price. Of the passes that looked profitable, 190 had an unknown fault (low repair odds), and some had wrong comparables.
+- **Recently shipped:** the four-reviewer verification panel (#75), the recheck queue (#76), search and filter fixes (#77), sold-reference guards (#78), the learned sold rate plus comparable fixes (#91, #93), safe auction max bids and no admin actions from links (#94), earbuds (AirPods, Beats, Galaxy Buds, Sony, Bose) with strict fake guards (#97), Facebook description models (#98), and the stretch budget: up to $300 when a BUY clears $75 profit (#99).
