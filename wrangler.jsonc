@@ -24,7 +24,10 @@
   // Raised from $75 in Nov 2026: at $75 the pool was mostly old cameras with
   // no margin. Items up to $75 keep the $25 profit / 50% return BUY bar;
   // pricier items need more (see getDecisionThresholds).
+  // BUY_STRETCH_USD (Dec 2026): items from the budget up to this are
+  // "stretch buys" and need $75+ profit and a 40%+ return (owner's rule).
   "vars": {
-    "BUY_BUDGET_USD": "150"
+    "BUY_BUDGET_USD": "150",
+    "BUY_STRETCH_USD": "300"
   }
 }

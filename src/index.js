@@ -247,7 +247,7 @@ export default {
     }
 
     if (url.pathname === "/dashboard") {
-      return new Response(renderDashboard(getBuyBudget(env)), {
+      return new Response(renderDashboard(getBuyBudget(env), getSpendLimit(env)), {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
@@ -898,6 +898,11 @@ const DEFAULT_CLAUDE_MONTHLY_BUDGET_USD = 10;
 // Override with BUY_BUDGET_USD.
 const DEFAULT_BUY_BUDGET_USD = 50;
 const SALES_TAX_RATE = 0.06;
+// The BUY bar for a stretch buy (over the usual budget): the owner's rule,
+// Dec 2026, "go more than $150 if there's a good profit".
+const STRETCH_THRESHOLDS = Object.freeze({
+  buyProfit: 75, buyRoi: 40, watchProfit: 50, watchRoi: 30, targetProfit: 75,
+});
 // Smallest risk reserve on a local pickup (no eBay buyer protection).
 export const LOCAL_MIN_RESERVE = 12;
 // Without a sold-price reference, a BUY needs at least this many matching
@@ -1282,14 +1287,35 @@ export function getBuyBudget(env = {}) {
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_BUY_BUDGET_USD;
 }
 
+// Most BagSpec will ever suggest spending, all-in. Items between the usual
+// budget and this stretch limit need a bigger profit (STRETCH_THRESHOLDS).
+// Set with BUY_STRETCH_USD; without it the usual budget is the limit.
+export function getSpendLimit(env = {}) {
+  const budget = getBuyBudget(env);
+  const stretch = Number(String(env.BUY_STRETCH_USD ?? "").trim() || NaN);
+  return Number.isFinite(stretch) && stretch > budget ? stretch : budget;
+}
+
+// True when an all-in cost is over the usual budget (a stretch buy).
+export function isStretchCost(cost, env = {}) {
+  return Number(cost) > getBuyBudget(env);
+}
+
 // Highest item price (before shipping) that can still fit the budget.
 export function getMaxItemPrice(env = {}) {
-  return Math.floor(getBuyBudget(env) / (1 + SALES_TAX_RATE));
+  return Math.floor(getSpendLimit(env) / (1 + SALES_TAX_RATE));
 }
 
 // Most a Best Offer listing may cost all-in at its asking price.
 export function getBestOfferCeiling(env = {}) {
-  return Math.round(getBuyBudget(env) * BEST_OFFER_BUDGET_MULTIPLIER * 100) / 100;
+  // With a stretch limit, an asking price whose opening offer (85%) is
+  // already over the limit can never work, so the ceiling stops there.
+  const limit = getSpendLimit(env);
+  const budget = getBuyBudget(env);
+  const ceiling = limit > budget
+    ? Math.max(budget * BEST_OFFER_BUDGET_MULTIPLIER, limit / BEST_OFFER_MIN_SHARE_OF_ASKING)
+    : budget * BEST_OFFER_BUDGET_MULTIPLIER;
+  return Math.round(ceiling * 100) / 100;
 }
 
 export function acceptsOffers(buyingOptions) {
@@ -1299,7 +1325,7 @@ export function acceptsOffers(buyingOptions) {
 // A cost is affordable when it fits the budget, or when the listing takes
 // offers and asks no more than the Best Offer ceiling.
 export function isAffordable(cost, env = {}, offers = false) {
-  return cost <= getBuyBudget(env) || (offers && cost <= getBestOfferCeiling(env));
+  return cost <= getSpendLimit(env) || (offers && cost <= getBestOfferCeiling(env));
 }
 
 // An offer deal needs the seller to accept less than the asking price.
@@ -1321,7 +1347,7 @@ function overBudgetClassification(cost, budget) {
     analysisStatus: "filtered",
     score: 0,
     recommendation: "PASS",
-    reasoning: `Over budget: about $${Number(cost).toFixed(2)} all-in, limit is $${budget}`,
+    reasoning: `Over budget: about $${Number(cost).toFixed(2)} all-in, the most BagSpec will suggest is $${budget}`,
   };
 }
 
@@ -1414,6 +1440,14 @@ function getLocalResaleRate(category) {
 }
 
 export function getDecisionThresholds(category, buyBudget = DEFAULT_BUY_BUDGET_USD, purchaseCost = null) {
+  // Over the usual budget (up to the stretch limit), tying up more money
+  // needs a bigger profit: at least the stretch bar and never less than the
+  // category's usual bar, so a $151 item is never easier than a $149 one.
+  if (purchaseCost !== null && Number(purchaseCost) > buyBudget) {
+    const usual = getDecisionThresholds(category, buyBudget, buyBudget);
+    return Object.fromEntries(Object.entries(STRETCH_THRESHOLDS)
+      .map(([key, value]) => [key, Math.max(value, usual[key])]));
+  }
   // A buy of $75 or less, where a $40-50 profit is rare: $25 profit at a
   // 50%+ return is still worth the work. This follows the item's own cost,
   // so raising the budget does not raise the bar for cheap items.
@@ -2170,7 +2204,7 @@ async function scanListings(env) {
       ebayUrl.searchParams.set(
         "filter",
         dealType === "best_offer"
-          ? `conditionIds:{3000|7000},buyingOptions:{BEST_OFFER},itemLocationCountry:US,price:[${maxItemPrice + 1}..${offerMaxPrice}],priceCurrency:USD`
+          ? `conditionIds:{3000|7000},buyingOptions:{BEST_OFFER},itemLocationCountry:US,price:[${Math.floor(getBuyBudget(env) / (1 + SALES_TAX_RATE)) + 1}..${offerMaxPrice}],priceCurrency:USD`
           : dealType === "flip"
           ? `conditionIds:{3000},buyingOptions:{FIXED_PRICE},itemLocationCountry:US,price:[${flipMinPrice}..${flipMaxPrice}],priceCurrency:USD`
           : dealType === "auction"
@@ -2253,14 +2287,14 @@ async function scanListings(env) {
           const itemDealType = dealType === "best_offer"
             ? (String(item.conditionId) === "7000" ? "repair" : "flip")
             : dealType;
-          const budget = getBuyBudget(env);
+          const budget = getSpendLimit(env);
           const itemCategory = categoryForSearchResult(
             search.profile_key || search.category || search.name, item.title);
           const classification = !isAffordable(screeningCost, env, offers)
             ? overBudgetClassification(screeningCost, budget)
             : classifyTitle(
                 item.title || "",
-                isOfferDeal(screeningCost, env, offers) ? budget : totalBuyCost,
+                isOfferDeal(screeningCost, env, offers) ? Math.min(totalBuyCost, budget) : totalBuyCost,
                 itemCategory,
                 Math.min(screeningCost, budget),
                 itemDealType
@@ -3066,6 +3100,7 @@ async function getDiagnostics(env) {
     claudeCheckConfigured: Boolean(env.ANTHROPIC_API_KEY),
     claudeBudget: await getClaudeBudgetStatus(env),
     buyBudget: getBuyBudget(env),
+    spendLimit: getSpendLimit(env),
     passReasonsLast24Hours: passReasons.results,
     closestPassesLast24Hours: nearMisses.results,
     recentScreeningsWithRealQueries: validScreens.results,
@@ -3307,6 +3342,14 @@ export function buildDiscordDealPayload(listing) {
       name: "Auction ends",
       value: `<t:${Math.floor(endsAt / 1000)}:R>`,
       inline: true,
+    });
+  }
+
+  if (financials.stretchBuy) {
+    embed.fields.unshift({
+      name: "Stretch buy",
+      value: `Up to $${Number(financials.stretchBuy.spend).toFixed(2)} all-in, over your usual $${Number(financials.stretchBuy.usualBudget).toFixed(2)}`,
+      inline: false,
     });
   }
 
@@ -3694,7 +3737,7 @@ async function enrichCandidates(env, limit = 10) {
       const tax = Math.round((outcome.price + outcome.shipping) * 0.06 * 100) / 100;
       const buyCost = Math.round((outcome.price + outcome.shipping + tax) * 100) / 100;
       if (!isAffordable(buyCost, env, outcome.acceptsOffers)) {
-        const over = overBudgetClassification(buyCost, getBuyBudget(env));
+        const over = overBudgetClassification(buyCost, getSpendLimit(env));
         return env.DB.prepare(`
           UPDATE listings SET description = ?, price = ?, shipping_cost = ?,
             estimated_tax = ?, total_buy_cost = ?, status = ?, analysis_status = ?,
@@ -3976,7 +4019,7 @@ export async function storeIntakeEmails(env, messages) {
     const totalBuyCost = Math.round((listing.price + tripCost) * 100) / 100;
     const category = guessListingCategory(listing.title);
     const dealType = facebookDealType(listing);
-    const budget = getBuyBudget(env);
+    const budget = getSpendLimit(env);
 
     let classification;
     if (!category) {
@@ -4147,7 +4190,12 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // budget; the offer to make comes from the max-offer math further down.
   const offerDeal = listing.deal_type !== "auction" &&
     isOfferDeal(Number(listing.total_buy_cost), env, acceptsOffers(savedDetails.buyingOptions));
-  const purchaseCost = offerDeal ? getBuyBudget(env) : listing.total_buy_cost;
+  // Judged at the least a seller usually accepts (85% of asking), never
+  // under the usual budget and never over the spend limit.
+  const purchaseCost = offerDeal
+    ? Math.min(getSpendLimit(env), Math.max(getBuyBudget(env),
+      roundMoney(Number(listing.total_buy_cost) * OFFER_FLOOR_SHARE)))
+    : listing.total_buy_cost;
 
   const sellerRejectReason = getSellerRejectReason(listing, savedDetails) ||
     getUnverifiedConsoleReason(listing, savedDetails);
@@ -4223,8 +4271,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // Recheck against the verified, destination-specific buy cost from
   // enrichment before spending an AI call.
   const priceReason =
-    (listing.total_buy_cost > getBuyBudget(env) && !offerDeal
-      ? overBudgetClassification(listing.total_buy_cost, getBuyBudget(env)).reasoning
+    (listing.total_buy_cost > getSpendLimit(env) && !offerDeal
+      ? overBudgetClassification(listing.total_buy_cost, getSpendLimit(env)).reasoning
       : null) ||
     getModelPriceRejectReason(listing.title, listing.category, purchaseCost);
   if (priceReason) {
@@ -4449,7 +4497,10 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   const packingCost = 5;
   // A local buy has no eBay Money Back Guarantee: a hidden fault found
   // after pickup (drift, a worn battery, a lock) is the buyer's loss.
-  const minReserve = savedDetails.source === "facebook" ? LOCAL_MIN_RESERVE : 5;
+  // Paid in cash with no returns, so the cover grows with the price.
+  const minReserve = savedDetails.source === "facebook"
+    ? Math.max(LOCAL_MIN_RESERVE, roundMoney(Number(purchaseCost) * 0.08))
+    : 5;
   let ebayFee = roundMoney(ebayResale * 0.136 + 0.4);
 
   let riskReserve = roundMoney(
@@ -4526,6 +4577,11 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
   // highest bid that still makes the BUY profit and return within budget.
   // A Best Offer listing over budget uses the same math for its max offer.
   const isAuction = listing.deal_type === "auction";
+  // Spending past the usual budget doubles the loss when the estimate is
+  // wrong (asking-price clusters like the T580 from $800+ listings), so a
+  // stretch needs a sold-price reference and a likely repair. Without them,
+  // bids and offers stay within the usual budget.
+  const stretchAllowed = Boolean(modelResale) && successProbability >= 80;
   const maxBidFor = (resale, parts) => solveMaxBid({
     ebayResale: resale,
     localResaleRate: getLocalResaleRate(listing.category),
@@ -4534,7 +4590,8 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     outboundShipping,
     packingCost,
     inboundShipping: Number(listing.shipping_cost || 0),
-    budget: getBuyBudget(env),
+    budget: stretchAllowed ? getSpendLimit(env) : getBuyBudget(env),
+    buyBudget: getBuyBudget(env),
     category: listing.category,
   });
   let auctionMaxBid = isAuction || offerDeal ? maxBidFor(ebayResale, partsCost) : null;
@@ -4544,7 +4601,12 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
     : null;
   const offerHasRoom = !offerDeal || offerPlan.realistic;
 
-  if (meetsBuyMath && auctionHasRoom && offerHasRoom &&
+  const stretchBlocked = !stretchAllowed &&
+    isStretchCost(isAuction || offerDeal ? 0 : listing.total_buy_cost, env);
+  if (stretchBlocked) {
+    buyBlockedBy.push("stretch buy (over the usual budget) needs a sold-price reference and 80%+ repair success");
+  }
+  if (meetsBuyMath && auctionHasRoom && offerHasRoom && !stretchBlocked &&
       (buyBlockedBy.length === 0 || onlyMissingSoldReference)) {
     recommendation = "BUY";
     newStatus = "qualified";
@@ -4772,8 +4834,16 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
         : finalExplanation + claudeNote)
   ) + offerNote + getUnsaidGenerationNote(listing.title, listing.category);
 
+  // The most BagSpec suggests spending: the max bid or offer, or the price.
+  const plannedSpend = (isAuction || offerDeal) && Number(auctionMaxBid) > 0
+    ? roundMoney((Number(auctionMaxBid) + Number(listing.shipping_cost || 0)) * (1 + SALES_TAX_RATE))
+    : Number(listing.total_buy_cost || purchaseCost);
   const financialBreakdown = {
     dealType: listing.deal_type === "auction" ? "auction" : isFlip ? "flip" : "repair",
+    // Over the usual budget: shown on alerts so it is always the owner's call.
+    stretchBuy: isStretchCost(plannedSpend, env)
+      ? { usualBudget: getBuyBudget(env), spend: plannedSpend }
+      : null,
     auctionMaxBid,
     auctionEndsAt: isAuction ? listing.item_end_date : null,
     faultType: analysis.faultType,
