@@ -47,6 +47,8 @@ Your question: is the thing for sale the complete device the title names, so it 
 
 Veto when the listing is only accessories, cords, a manual, a box, a case, a charger, a battery, a lens cap or strap; an empty chassis, shell, housing, board or screen; a single earbud, one side, one Joy-Con or a remote; a lens without the camera or a camera body sold as a kit; a photo of the item; or anything where a part that makes up much of the value is missing and not reflected in the title (for example a laptop with no screen, a console with no motherboard, a camera with no lens mount). A missing drive, RAM, battery or charger is normal for repair listings and is not a reason to veto. Look at the photos: they often show what is really included.
 
+When bagspecPricedItAs is given, BagSpec priced the listing as that model. Veto when the title, description and photos do not support that exact model and generation (for example a model the seller only mentions, or an older version).
+
 whatIsForSale: a few words for what the buyer actually receives.`;
 
 export const FAULT_SCHEMA = {
@@ -301,7 +303,7 @@ export async function runVerificationPanel(client, context, math, thresholds, { 
   const asks = [
     askReviewer(client, {
       name: "identity", system: IDENTITY_PROMPT, schema: IDENTITY_SCHEMA, photos,
-      payload: { listing },
+      payload: { listing, ...(context.pricedAs ? { bagspecPricedItAs: context.pricedAs } : {}) },
     }),
     askPriceReviewer(client, context, thresholds),
     askReviewer(client, {

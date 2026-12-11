@@ -4270,7 +4270,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
 
   // Working flips need no repair diagnosis, so they skip the AI screening.
   const analysis = isFlip
-    ? getFlipAnalysis(listing)
+    ? getFlipAnalysis(listing, savedDetails)
     : await screenRepairWithAi(env, listing, listingData, savedDetails);
 
   let comps = {
@@ -4572,6 +4572,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       listing: listingData,
       photos: photoUrls(savedDetails, listing.image_url),
       comparables: (comps.comparables || []).slice(0, 10),
+      pricedAs: analysis.comparisonSearchQuery,
       likelyIssue: analysis.likelyIssue,
       faultType: analysis.faultType,
       ebayResale,
@@ -5229,10 +5230,16 @@ redFlags, reject, rejectReason, explanation. Do not use Markdown.
   return analysis;
 }
 
-function getFlipAnalysis(listing) {
+function getFlipAnalysis(listing, savedDetails = {}) {
+  // Facebook titles are often just "Sony Noise Canceling Headphones", with
+  // the model only in the seller's words; searching the bare title priced a
+  // $65 WH-XB910N from $20 Sony headphones.
+  const descriptionQuery = savedDetails?.source === "facebook"
+    ? getDescriptionModelQuery(listing.title, savedDetails.fullDescription)
+    : null;
   return {
     itemName: listing.title,
-    comparisonSearchQuery: String(listing.title || "")
+    comparisonSearchQuery: String(descriptionQuery || listing.title || "")
       .trim().split(/\s+/).slice(0, 10).join(" "),
     likelyIssue: "None: listed as working (resale flip)",
     faultType: "none",
@@ -5858,6 +5865,75 @@ export function getTitleComparisonQuery(title) {
   const query = String(title || "").replace(/[*!]+/g, " ").replace(TITLE_SELLER_NOISE, " ")
     .replace(/\s+/g, " ").trim();
   return modelTokensIn(query).length ? query : null;
+}
+
+// Words that put a model number on some other item: "works with PS5",
+// "case for WH-1000XM4", "better than the QC45".
+const OTHER_ITEM_BEFORE_MODEL =
+  /^(?:for|with|fits?|compatible|like|than|vs|versus|unlike|not|upgraded?|replaced|replacement|instead|from|previous|older|newer|replace|similar|same|compared|got|on|use|used)$/;
+
+// A model number followed by one of these names a part or accessory.
+const ACCESSORY_AFTER_MODEL = /^(?:controller|remote|battery|charger|case|cable|adapter|dock|pads?|strap|lens)$/i;
+
+// A comparison query for a listing whose title names no model, built from
+// the one model number the seller's description names ("Sony WH-XB910N ANC
+// headphones, includes ..."). Null when the title already has a model, the
+// description has none, or it names more than one and none stands out.
+export function getDescriptionModelQuery(title, description) {
+  const listingTitle = String(title || "").replace(/\s+/g, " ").trim();
+  if (!listingTitle || modelTokensIn(listingTitle).length) return null;
+  // AirPods are matched by generation; their model numbers (A2698) name
+  // single buds and cases, so they would only thin the comparables.
+  if (getAirPodsVariant(listingTitle) !== null) return null;
+  const words = String(description || "").replace(/<[^>]*>/g, " ")
+    .slice(0, 1500).split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter(Boolean);
+  const titleBrands = brandsIn(listingTitle);
+  const candidates = new Map();
+  words.forEach((word, index) => {
+    const token = modelTokensIn(word)[0];
+    if (!token || token !== word.toLowerCase().replace(/[^a-z0-9]/g, "")) return;
+    const before = words.slice(Math.max(0, index - 2), index)
+      .map((w) => w.toLowerCase());
+    if (before.some((w) => OTHER_ITEM_BEFORE_MODEL.test(w))) return;
+    const brandBefore = index > 0 ? [...brandsIn(words[index - 1])][0] || null : null;
+    // A model under another brand is a different item.
+    if (brandBefore && titleBrands.size && !titleBrands.has(brandBefore)) return;
+    if (ACCESSORY_AFTER_MODEL.test(words[index + 1] || "")) return;
+    // "B&O A1" under a Bose title: a brand BagSpec doesn't list.
+    const wordBefore = words[index - 1] || "";
+    if (wordBefore.includes("&") && !listingTitle.toLowerCase().includes(wordBefore.toLowerCase())) return;
+    // Only a model the seller names as one counts: "Sony WH-XB910N" or
+    // "Model # WH-XB910N", not "my son got the XM5".
+    const labelled = before.some((w) => /^(?:model|#|no)$/.test(w));
+    if (!brandBefore && !labelled) return;
+    const seen = candidates.get(token);
+    // Keep the words that make it a different product: "5D Mark II",
+    // "S21 Ultra".
+    const variant = [];
+    for (let next = index + 1; next < words.length && variant.length < 2; next++) {
+      const w = words[next];
+      if (MODEL_VARIANT_WORD.test(w) || /^(?:mark|mk)$/i.test(w) ||
+          (/^(?:mark|mk)$/i.test(words[next - 1]) && /^(?:i{1,3}|iv|v|vi{1,3}|[1-9])$/i.test(w))) {
+        variant.push(w);
+      } else break;
+    }
+    candidates.set(token, {
+      raw: seen?.raw || [word.replace(/(\d)s$/i, "$1"), ...variant].join(" "),
+      brandWord: seen?.brandWord || (brandBefore ? words[index - 1] : null),
+    });
+  });
+  let picks = [...candidates.values()];
+  if (picks.length > 1) picks = picks.filter((pick) => pick.brandWord);
+  if (picks.length !== 1) return null;
+  const [{ raw, brandWord }] = picks;
+  const titleWords = listingTitle.split(" ");
+  const brandIndex = titleWords.findIndex((word) => brandsIn(word).size);
+  // Brand first, then model: the broader retry keeps "brand model".
+  if (brandIndex >= 0) titleWords.splice(brandIndex + 1, 0, raw);
+  else titleWords.unshift(...(brandWord ? [brandWord, raw] : [raw]));
+  return titleWords.join(" ");
 }
 
 // Why the AI's comparison query is about a different item than the
