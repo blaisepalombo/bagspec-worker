@@ -128,7 +128,9 @@ test("category from the title; unknown kinds are not guessed", () => {
   assert.equal(guessListingCategory("Sony Noise Canceling Headphones"), "Headphones");
   assert.equal(guessListingCategory("Turtle Beach Xbox headset"), "Headphones");
   assert.equal(guessListingCategory("Logitech G29 wheel and pedals"), null);
-  assert.equal(guessListingCategory("Apple AirPods Pro 3"), null);
+  assert.equal(guessListingCategory("Apple AirPods Pro 3"), "Earbuds");
+  assert.equal(guessListingCategory("Apple AirPods Max"), "Headphones");
+  assert.equal(guessListingCategory("Wireless earbuds bluetooth 5.3"), null);
   assert.equal(facebookDealType({ conditionLabel: "Used - For parts" }), "repair");
   assert.equal(facebookDealType({ conditionLabel: "Used - Good" }), "flip");
 });
