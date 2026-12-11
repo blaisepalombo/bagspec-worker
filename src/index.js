@@ -5906,7 +5906,7 @@ export function isOtherGeneration(comparableTitle, queryText) {
 export const CONFIGURABLE_SPEC_RANGE =
   // RAM ranges are written without spaces ("8-32GB"); "PS4 - 500GB" is a
   // model and its storage, not a range.
-  /\b(?:4|8|12|16|24|32)-(?:16|24|32|40|48|64)\s?gb\b|\b(?:64|120|128|240|250|256|480|500|512)\s?gb(?:-|\s+to\s+)[1-8]\s?tb\b|\bup\s+to\s+\d+\s?(?:gb|tb)\b/i;
+  /\b(?:4|8|12|16|24|32)-(?:16|24|32|40|48|64)\s?gb\b|\b(?:64|120|128|240|250|256|480|500|512)\s?gb(?:-|\s+to\s+)[1-8]\s?tb\b|\bup\s+to\s+\d+\s?gb\s+(?:of\s+)?(?:ram|memory|ddr\d?)\b/i;
 
 // Pricier versions sold under the same name: "G7 X" (a $500 2014 camera)
 // is not the 2006 "G7", a "New 3DS XL" is not a "3DS". A comparable that
