@@ -198,3 +198,64 @@ test("analysis wiring: BUY block, explanation note, no rate learning from a clus
   assert.match(source, /comparablePriceCluster: comps\.priceCluster \|\| null/);
   assert.match(source, /getPriceClusterNote\(comps\)/);
 });
+
+test("review fixes: model-then-storage titles are not spec ranges", () => {
+  for (const title of [
+    "Sony PlayStation 4 - 500GB Jet Black Console",
+    "Sony PlayStation 5 - 825GB Disc Edition",
+    "Microsoft Surface Pro 7 - 128GB i5 8GB",
+    "Microsoft Surface Laptop 3 - 256GB",
+    "ThinkPad T480 i5 16GB 512GB - 1TB HDD",
+  ]) assert.ok(!CONFIGURABLE_SPEC_RANGE.test(title), title);
+  assert.ok(CONFIGURABLE_SPEC_RANGE.test("ThinkPad T480 i5 8-32GB RAM 256GB to 2TB SSD"));
+});
+
+test("review fixes: console variant false positives", () => {
+  const check = (comparable, listing) => isPricierVariant(comparable, listing, "Game Consoles");
+  assert.equal(check("Nintendo Switch V2 Console - Not OLED - Gray", "Nintendo Switch 32GB Gray Console"), false);
+  assert.equal(check("New Nintendo 2DS XL Black Turquoise", "Nintendo 2DS XL Purple"), false);
+  assert.equal(check("Sony PS4 Slim 1TB with PS4 Pro controller", "Sony PS4 Slim 500GB"), false);
+});
+
+test("review fixes: one stray cheap listing does not hide the used group", () => {
+  const prices = [150, 250, 260, 270, 280, 700, 720, 750, 780, 800];
+  assert.equal(getCheaperPriceCluster(sorted(prices)).items.length, 5);
+});
+
+test("review fixes: the cheaper group never counts more comparables than the full set", () => {
+  // Money-math reviewer's case: the full-set trim drops $78 (7 left), the
+  // cheaper group kept it (8), opening the 8-comparable BUY path.
+  const prices = [78, 105, 116, 117, 133, 151, 191, 195, 353, 376, 387, 508];
+  const result = selectComparables(prices.map((price, i) =>
+    ebayItem(`Nintendo Switch Lite HDH-001 Console Gray ${i}`, price)), {
+    originalWords: "Nintendo Switch Lite HDH-001 console".split(" "),
+    category: "Game Consoles",
+  });
+  assert.ok(result.priceCluster);
+  assert.ok(result.count <= 7, `count ${result.count}`);
+});
+
+test("review fixes: a nicer-version listing is not priced from the older model's group", () => {
+  // Product reviewer's cases: today's math is kept.
+  const g7x = [
+    ...[95, 100, 110, 120].map((p, i) => ebayItem(`Canon PowerShot G7 10MP Digital Camera ${i}`, p)),
+    ...[260, 270, 280, 290, 299].map((p, i) => ebayItem(`Canon PowerShot G7 X 20.2MP Camera ${i}`, p)),
+  ];
+  const camera = selectComparables(g7x, {
+    originalWords: "Canon PowerShot G7 X 20.2MP".split(" "),
+    category: "Cameras",
+    listingTitle: "Canon PowerShot G7 X 20.2MP lens error",
+  });
+  assert.equal(camera.priceCluster, null);
+  const xl = [
+    ...[105, 110, 115, 120, 129].map((p, i) => ebayItem(`Nintendo 3DS XL Red Console ${i}`, p)),
+    ...[210, 220, 230, 240, 250, 260, 270, 280, 285, 290, 295, 295].map((p, i) =>
+      ebayItem(`New Nintendo 3DS XL Black Console ${i}`, p)),
+  ];
+  const console3ds = selectComparables(xl, {
+    originalWords: "New Nintendo 3DS XL console".split(" "),
+    category: "Game Consoles",
+    listingTitle: "New Nintendo 3DS XL broken hinge",
+  });
+  assert.equal(console3ds.priceCluster, null);
+});

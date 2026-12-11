@@ -5904,17 +5904,20 @@ export function isOtherGeneration(comparableTitle, queryText) {
 // $804-$976 listings like these and called "too cheap to be real". A used
 // unit sells for far less, so they are not comparables.
 export const CONFIGURABLE_SPEC_RANGE =
-  /\b\d{1,2}\s?-\s?\d{2,3}\s?gb\b|\b(?:64|120|128|240|250|256|480|500|512)\s?gb\s?(?:-|to)\s?[1-8]\s?tb\b|\bup\s+to\s+\d+\s?(?:gb|tb)\b/i;
+  // RAM ranges are written without spaces ("8-32GB"); "PS4 - 500GB" is a
+  // model and its storage, not a range.
+  /\b(?:4|8|12|16|24|32)-(?:16|24|32|40|48|64)\s?gb\b|\b(?:64|120|128|240|250|256|480|500|512)\s?gb(?:-|\s+to\s+)[1-8]\s?tb\b|\bup\s+to\s+\d+\s?(?:gb|tb)\b/i;
 
 // Pricier versions sold under the same name: "G7 X" (a $500 2014 camera)
 // is not the 2006 "G7", a "New 3DS XL" is not a "3DS". A comparable that
 // is one of these and the listing does not say so is a nicer item.
 const PRICIER_CONSOLE_VARIANTS = [
-  { family: /\b[23]ds\b/i, variant: /\bnew\s+(?:nintendo\s+)?[23]ds\b/i },
+  // Only the 3DS: every 2DS XL is a "New" one, often listed without it.
+  { family: /\b3ds\b/i, variant: /\bnew\s+(?:nintendo\s+)?3ds\b/i },
   { family: /\b[23]ds\b/i, variant: /\b[23]ds\s+(?:xl|ll)\b/i },
   { family: /\bgame\s*boy\b|\bgba\b/i, variant: /\b(?:advance\s+sp|gba\s+sp|game\s*boy\s+micro|ags-\d{3}|oxy-\d{3})\b/i },
-  { family: /\bswitch\b/i, variant: /\boled\b|\bheg-\d{3}\b/i },
-  { family: /\b(?:ps[45]|playstation\s*[45])\b/i, variant: /\b(?:ps[45]|playstation\s*[45])\s+pro\b/i },
+  { family: /\bswitch\b/i, variant: /(?<!\b(?:not|non|no)[\s-])\boled\b|\bheg-\d{3}\b/i },
+  { family: /\b(?:ps[45]|playstation\s*[45])\b/i, variant: /\b(?:ps[45]|playstation\s*[45])\s+pro\b(?!\s+controller)/i },
 ];
 
 export function isPricierVariant(comparableTitle, listingText, category = "") {
@@ -6365,8 +6368,13 @@ export function selectComparables(itemSummaries, {
   // smaller one. Price from the cheaper group when it is big enough, but
   // only when that lowers the estimate or the whole set was too spread
   // out to price (then BUY is blocked, see getPriceClusterBuyBlock).
+  // When the listing is the nicer version ("G7 X", "New 3DS XL"), the
+  // cheaper group can be the older model: keep today's pricing then.
+  const listingText = `${matchingQuery} ${listingTitle}`;
   const cheaper = getCheaperPriceCluster(comparableItems);
-  if (cheaper) {
+  const cheaperIsOlderModel = Boolean(cheaper) && cheaper.items.some((item) =>
+    isPricierVariant(listingText, item.title, category));
+  if (cheaper && !cheaperIsOlderModel) {
     const clustered = summarizeComparablePrices(cheaper.items);
     const marketUnpriceable = market.prices.length < 3 || market.lowConfidence;
     if (clustered.prices.length >= 3 && !clustered.lowConfidence &&
@@ -6400,7 +6408,12 @@ export function selectComparables(itemSummaries, {
   }
 
   return {
-    count: prices.length,
+    // A cheaper group trimmed around its own median can keep a cheap
+    // listing the full set dropped; it must not count past the full set
+    // toward the 8-comparable BUY gate.
+    count: priceCluster && !priceCluster.rescuedLowConfidence
+      ? Math.min(prices.length, market.prices.length)
+      : prices.length,
     prices,
     comparables: cleanedItems.slice(0, 10),
     searchQueriesTried: searchQueries,
@@ -6451,7 +6464,9 @@ export function getCheaperPriceCluster(sortedItems) {
   for (let i = 1; i < items.length; i++) {
     if (!(items[i - 1].total > 0)) continue;
     if (items[i].total / items[i - 1].total < PRICE_CLUSTER_GAP) continue;
-    if (i < PRICE_CLUSTER_MIN_ITEMS || i < items.length * PRICE_CLUSTER_MIN_SHARE) return null;
+    // Too small: keep looking, so one stray cheap listing under the used
+    // group does not hand the price back to the pricier group.
+    if (i < PRICE_CLUSTER_MIN_ITEMS || i < items.length * PRICE_CLUSTER_MIN_SHARE) continue;
     return { items: items.slice(0, i) };
   }
   return null;
@@ -6469,7 +6484,7 @@ export function getPriceClusterBuyBlock(comps) {
 export function getPriceClusterNote(comps) {
   const cluster = comps?.priceCluster;
   if (!cluster) return "";
-  return ` Comparables split into two price groups (${cluster.cheaperCount} up to $${Number(cluster.cheaperHigh).toFixed(2)}, ${cluster.pricierCount} from $${Number(cluster.pricierLow).toFixed(2)}); priced from the cheaper group.`;
+  return ` Comparables split into two price groups (${cluster.cheaperCount} up to $${Number(cluster.cheaperHigh).toFixed(2)}, ${cluster.pricierCount} from $${Number(cluster.pricierLow).toFixed(2)}); priced from the cheaper group. The pricier ones are often refurbished, higher-spec or a newer version; if this one matches them, it is worth more.`;
 }
 
 // The lower quartile scam checks compare a price against: never below the
