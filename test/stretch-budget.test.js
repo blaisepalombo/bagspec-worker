@@ -35,25 +35,33 @@ test("the stretch limit widens what is affordable and searched", () => {
   assert.equal(getBuyBudget(env), 150);
   assert.equal(getSpendLimit(env), 300);
   assert.equal(getMaxItemPrice(env), 283);
-  assert.equal(getBestOfferCeiling(env), 420);
+  assert.equal(getBestOfferCeiling(env), 352.94, "an 85% opening offer must fit the $300 limit");
+  assert.equal(getBestOfferCeiling({ BUY_BUDGET_USD: "150" }), 210, "unchanged without a stretch");
   assert.equal(isAffordable(240, env), true);
   assert.equal(isAffordable(301, env), false);
-  assert.equal(isOfferDeal(240, env, true), false, "under the stretch limit is not an offer deal");
+  assert.equal(isOfferDeal(240, env, true), true, "over the usual budget, an offer can bring it down");
+  assert.equal(isOfferDeal(140, env, true), false);
   assert.equal(isOfferDeal(350, env, true), true);
   assert.equal(isStretchCost(150, env), false);
   assert.equal(isStretchCost(150.01, env), true);
 });
 
-test("a stretch buy needs $75 profit and a 40% return in every category", () => {
-  for (const category of ["Business Laptops", "Cameras", "Headphones", "Game Consoles", "Earbuds"]) {
+test("a stretch buy needs $75 profit and never an easier return than the usual bar", () => {
+  const expected = {
+    "Business Laptops": [75, 50], Cameras: [75, 50], Headphones: [75, 45], "Game Consoles": [75, 45], Earbuds: [75, 45],
+  };
+  for (const [category, [profit, roi]] of Object.entries(expected)) {
     const bar = getDecisionThresholds(category, 150, 200);
-    assert.deepEqual(
-      { buyProfit: bar.buyProfit, buyRoi: bar.buyRoi, watchProfit: bar.watchProfit, watchRoi: bar.watchRoi },
-      { buyProfit: 75, buyRoi: 40, watchProfit: 50, watchRoi: 30 }, category);
+    assert.deepEqual([bar.buyProfit, bar.buyRoi, bar.watchProfit], [profit, roi, 50], category);
+    const usual = getDecisionThresholds(category, 150, 149);
+    for (const key of ["buyProfit", "buyRoi", "watchProfit", "watchRoi"]) {
+      assert.ok(bar[key] >= usual[key], `${category} ${key}: $151 is never easier than $149`);
+    }
   }
   assert.equal(getDecisionThresholds("Cameras", 150, 150).buyProfit, 50, "at the budget, the usual bar");
   assert.equal(getDecisionThresholds("Cameras", 150, 60).buyProfit, 25, "cheap items keep their bar");
-  assert.equal(getDecisionThresholds("Cameras", 50, 60).buyProfit, 25, "a small budget never stretches");
+  assert.equal(getDecisionThresholds("Cameras", 50, 280).buyProfit, 75, "a small or missing budget still gets the stretch bar");
+  assert.equal(getDecisionThresholds("Cameras", 50, 40).buyProfit, 25);
 });
 
 test("max bids above the budget must clear the stretch bar", () => {
@@ -68,6 +76,8 @@ test("max bids above the budget must clear the stretch bar", () => {
   const bar = getDecisionThresholds("Cameras", 150, allIn);
   assert.ok(deal.estimatedProfit >= bar.buyProfit && deal.roiPercent >= bar.buyRoi, JSON.stringify({ bid, deal, bar }));
   if (allIn > 150) assert.equal(bar.buyProfit, 75);
+  const capped = solveMaxBid({ ...math, inboundShipping: 0, budget: 150, buyBudget: 150, category: "Cameras" });
+  assert.ok(capped * 1.06 <= 150, "without a stretch the bid stays in the usual budget");
 });
 
 test("stretch buys are labelled on alerts and the dashboard", () => {
@@ -76,12 +86,12 @@ test("stretch buys are labelled on alerts and the dashboard", () => {
     total_buy_cost: 233.2, estimated_profit: 90, item_url: "https://www.ebay.com/itm/1",
     reasoning: JSON.stringify({ stretchBuy: { usualBudget: 150, spend: 233.2 } }),
   };
-  assert.match(dealNotification(listing).message.body, /stretch: over your usual \$150\.00/);
+  assert.match(dealNotification(listing).message.body, /stretch buy: up to \$233\.20 all-in \(usual \$150\.00\)/);
   assert.doesNotMatch(dealNotification({ ...listing, reasoning: "{}" }).message.body, /stretch/);
   const embed = buildDiscordDealPayload(listing).embeds[0];
   assert.ok(embed.fields.some((field) => field.name === "Stretch buy" && /\$233\.20/.test(field.value)));
   const page = renderDashboard(150, 300);
-  assert.match(page, /stretch buys and need at least \$75 profit/);
+  assert.match(page, /is a stretch buy and needs at least \$75 profit/);
   assert.match(page, /function stretchTag/);
-  assert.doesNotMatch(renderDashboard(150), /stretch buys/);
+  assert.doesNotMatch(renderDashboard(150), /is a stretch buy/);
 });

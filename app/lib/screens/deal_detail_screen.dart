@@ -84,9 +84,17 @@ class DealDetailScreen extends StatelessWidget {
             Tag(deal.recommendation, color: deal.isBuy ? BagSpecColors.green : BagSpecColors.amber),
             if (deal.isAuction) Tag(deal.ended ? 'Auction ended' : 'Auction', color: BagSpecColors.muted),
             if (deal.bought) const Tag('Bought', color: BagSpecColors.green),
+            if (deal.isStretch) const Tag('Stretch buy', color: BagSpecColors.red),
           ]),
           const SizedBox(height: 8),
           Text(deal.title, style: Theme.of(context).textTheme.titleLarge),
+          if (deal.isStretch) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Stretch buy: up to ${money(deal.stretchSpend)} all-in, over your usual ${money(deal.stretchUsualBudget)}. It needs at least \$75 profit and a 40% return.',
+              style: const TextStyle(color: BagSpecColors.red),
+            ),
+          ],
           if (deal.likelyIssue != null) ...[
             const SizedBox(height: 8),
             Text('Likely issue: ${deal.likelyIssue}', style: const TextStyle(color: BagSpecColors.muted)),

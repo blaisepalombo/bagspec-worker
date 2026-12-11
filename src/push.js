@@ -159,12 +159,12 @@ const watchNote = (listing) => listing.category === "Earbuds"
   ? " · fakes are common: check the serial and pair it first"
   : " · check it before buying";
 
-// " · stretch: over your usual $150" when the deal costs more than the
+// " · stretch buy: up to $240.00 all-in (usual $150.00)" when the deal costs more than the
 // usual budget (saved in the analysis notes).
 export function stretchNote(listing) {
   try {
     const stretch = JSON.parse(listing.reasoning || "{}")?.stretchBuy;
-    return stretch ? ` · stretch: over your usual ${money(stretch.usualBudget)}` : "";
+    return stretch ? ` · stretch buy: up to ${money(stretch.spend)} all-in (usual ${money(stretch.usualBudget)})` : "";
   } catch {
     return "";
   }

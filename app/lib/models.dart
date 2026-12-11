@@ -37,6 +37,8 @@ class Deal {
     this.explanation,
     this.redFlags = const [],
     this.bought = false,
+    this.stretchSpend,
+    this.stretchUsualBudget,
   });
 
   final int id;
@@ -65,12 +67,17 @@ class Deal {
   final String? explanation;
   final List<String> redFlags;
   final bool bought;
+  /// Set when BagSpec suggests spending more than the usual budget (a
+  /// stretch buy): the most it suggests spending, all-in.
+  final double? stretchSpend;
+  final double? stretchUsualBudget;
 
   bool get isAuction => dealType == 'auction';
   /// A Facebook Marketplace local pickup (no shipping or tax; the trip
   /// cost is in [shipping]).
   bool get isFacebook => (itemUrl ?? '').startsWith('https://www.facebook.com/');
   bool get isBuy => recommendation == 'BUY';
+  bool get isStretch => stretchSpend != null;
   bool get ended => endsAt != null && endsAt!.isBefore(DateTime.now());
 
   factory Deal.fromJson(Map<String, dynamic> json) {
@@ -108,6 +115,8 @@ class Deal {
       explanation: notes['explanation'] as String?,
       redFlags: (notes['redFlags'] as List?)?.map((e) => e.toString()).toList() ?? const [],
       bought: json['inventory_id'] != null,
+      stretchSpend: notes['stretchBuy'] is Map ? _num((notes['stretchBuy'] as Map)['spend']) : null,
+      stretchUsualBudget: notes['stretchBuy'] is Map ? _num((notes['stretchBuy'] as Map)['usualBudget']) : null,
     );
   }
 }
