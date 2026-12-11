@@ -5869,7 +5869,10 @@ export function getTitleComparisonQuery(title) {
 // Words that put a model number on some other item: "works with PS5",
 // "case for WH-1000XM4", "better than the QC45".
 const OTHER_ITEM_BEFORE_MODEL =
-  /^(?:for|with|fits?|compatible|like|than|vs|versus|unlike|not|upgraded?|replaced|replacement|instead|from|previous|older|newer)$/;
+  /^(?:for|with|fits?|compatible|like|than|vs|versus|unlike|not|upgraded?|replaced|replacement|instead|from|previous|older|newer|replace|similar|same|compared|got|on|use|used)$/;
+
+// A model number followed by one of these names a part or accessory.
+const ACCESSORY_AFTER_MODEL = /^(?:controller|remote|battery|charger|case|cable|adapter|dock|pads?|strap|lens)$/i;
 
 // A comparison query for a listing whose title names no model, built from
 // the one model number the seller's description names ("Sony WH-XB910N ANC
@@ -5893,9 +5896,14 @@ export function getDescriptionModelQuery(title, description) {
     const brandBefore = index > 0 ? [...brandsIn(words[index - 1])][0] || null : null;
     // A model under another brand is a different item.
     if (brandBefore && titleBrands.size && !titleBrands.has(brandBefore)) return;
+    if (ACCESSORY_AFTER_MODEL.test(words[index + 1] || "")) return;
+    // Only a model the seller names as one counts: "Sony WH-XB910N" or
+    // "Model # WH-XB910N", not "my son got the XM5".
+    const labelled = before.some((w) => /^(?:model|#|no)$/.test(w));
+    if (!brandBefore && !labelled) return;
     const seen = candidates.get(token);
     candidates.set(token, {
-      raw: seen?.raw || word,
+      raw: seen?.raw || word.replace(/(\d)s$/i, "$1"),
       brandWord: seen?.brandWord || (brandBefore ? words[index - 1] : null),
     });
   });

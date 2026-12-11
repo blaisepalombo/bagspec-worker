@@ -36,7 +36,14 @@ test("several models: only the one next to a brand counts", () => {
     getDescriptionModelQuery("Headphones", "Sony WH-1000XM4. Tested with an iPhone and a Pixel 7a, also an LG C1 tv"),
     "Sony WH-1000XM4 Headphones"
   );
-  assert.equal(getDescriptionModelQuery("Headphones", "Model WH1000XM4 or maybe WH1000XM3, not sure"), null);
+  assert.equal(getDescriptionModelQuery("Headphones", "Maybe WH1000XM4 or WH1000XM3, not sure"), null);
+});
+
+test("a model the seller only mentions is not the item", () => {
+  assert.equal(getDescriptionModelQuery("Sony Headphones", "Similar to the WH-1000XM5, great sound"), null);
+  assert.equal(getDescriptionModelQuery("Sony Headphones", "My son got the XM5 so selling these"), null);
+  assert.equal(getDescriptionModelQuery("Gaming Headset", "Works on PS5 and PC"), null);
+  assert.equal(getDescriptionModelQuery("DJI Drone", "Mavic Air 2 with DJI RC-N1 controller"), null);
 });
 
 test("the same model written twice is still one model", () => {
