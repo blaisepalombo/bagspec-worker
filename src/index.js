@@ -6477,14 +6477,20 @@ export function getCheaperPriceCluster(sortedItems) {
 export function getPriceClusterBuyBlock(comps) {
   const cluster = comps?.priceCluster;
   if (!cluster?.rescuedLowConfidence) return null;
-  return "comparables split into two price groups; priced from the cheaper one";
+  return `asking prices split into two groups (${describePriceGroups(cluster)}); priced from the cheaper group, so confirm this unit matches those before buying`;
+}
+
+// "4 up to $260, 6 from $810".
+function describePriceGroups(cluster) {
+  return `${cluster.cheaperCount} up to $${Math.round(cluster.cheaperHigh)}, ${cluster.pricierCount} from $${Math.round(cluster.pricierLow)}`;
 }
 
 // "Comparables split ..." for the explanation, or "".
 export function getPriceClusterNote(comps) {
   const cluster = comps?.priceCluster;
-  if (!cluster) return "";
-  return ` Comparables split into two price groups (${cluster.cheaperCount} up to $${Number(cluster.cheaperHigh).toFixed(2)}, ${cluster.pricierCount} from $${Number(cluster.pricierLow).toFixed(2)}); priced from the cheaper group. The pricier ones are often refurbished, higher-spec or a newer version; if this one matches them, it is worth more.`;
+  // A rescued set says this in its BUY block already.
+  if (!cluster || cluster.rescuedLowConfidence) return "";
+  return ` Comparables split into two price groups (${describePriceGroups(cluster)}); priced from the cheaper group. The pricier ones are often refurbished, higher-spec or a newer version; if this one matches them, it is worth more.`;
 }
 
 // The lower quartile scam checks compare a price against: never below the

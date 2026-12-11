@@ -131,8 +131,11 @@ test("the cheaper price cluster prices the item when the comparables split", () 
   assert.equal(result.priceCluster.rescuedLowConfidence, true);
   assert.equal(result.priceCluster.pricierCount, 3);
   assert.equal(result.marketLowerQuartile, 175);
-  assert.match(getPriceClusterBuyBlock(result), /two price groups/);
-  assert.match(getPriceClusterNote(result), /3 up to \$185\.00, 3 from \$316\.95/);
+  assert.equal(getPriceClusterBuyBlock(result),
+    "asking prices split into two groups (3 up to $185, 3 from $317); priced from the cheaper group, so confirm this unit matches those before buying");
+  assert.equal(getPriceClusterNote(result), "", "said once, in the BUY block");
+  assert.match(getPriceClusterNote({ priceCluster: { ...result.priceCluster, rescuedLowConfidence: false } }),
+    /^ Comparables split into two price groups \(3 up to \$185, 3 from \$317\); priced from the cheaper group\. The pricier ones/);
 });
 
 test("a cluster lowers the estimate but never raises it", () => {
