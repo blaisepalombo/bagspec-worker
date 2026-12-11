@@ -46,6 +46,19 @@ test("a model the seller only mentions is not the item", () => {
   assert.equal(getDescriptionModelQuery("DJI Drone", "Mavic Air 2 with DJI RC-N1 controller"), null);
 });
 
+test("AirPods titles keep generation matching", () => {
+  assert.equal(getDescriptionModelQuery("AirPods Pro", "Apple A2698 2nd gen, works great"), null);
+});
+
+test("words that make it a different product are kept", () => {
+  assert.equal(getDescriptionModelQuery("Canon Camera", "Canon 5D Mark II body, shutter count 20k"), "Canon 5D Mark II Camera");
+  assert.equal(getDescriptionModelQuery("Samsung Phone", "Samsung S21 Ultra 128GB unlocked"), "Samsung S21 Ultra Phone");
+});
+
+test("a model under a brand BagSpec doesn't list is ignored", () => {
+  assert.equal(getDescriptionModelQuery("Bose Speaker", "B&O A1 speaker, works"), null);
+});
+
 test("the same model written twice is still one model", () => {
   assert.equal(
     getDescriptionModelQuery("Bose headphones", "Bose QC45. QC45 works perfectly"),

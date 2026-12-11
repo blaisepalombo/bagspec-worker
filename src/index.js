@@ -4572,6 +4572,7 @@ async function analyzeNextCandidate(env, excludedCategories = [], queue = null) 
       listing: listingData,
       photos: photoUrls(savedDetails, listing.image_url),
       comparables: (comps.comparables || []).slice(0, 10),
+      pricedAs: analysis.comparisonSearchQuery,
       likelyIssue: analysis.likelyIssue,
       faultType: analysis.faultType,
       ebayResale,
@@ -5881,6 +5882,9 @@ const ACCESSORY_AFTER_MODEL = /^(?:controller|remote|battery|charger|case|cable|
 export function getDescriptionModelQuery(title, description) {
   const listingTitle = String(title || "").replace(/\s+/g, " ").trim();
   if (!listingTitle || modelTokensIn(listingTitle).length) return null;
+  // AirPods are matched by generation; their model numbers (A2698) name
+  // single buds and cases, so they would only thin the comparables.
+  if (getAirPodsVariant(listingTitle) !== null) return null;
   const words = String(description || "").replace(/<[^>]*>/g, " ")
     .slice(0, 1500).split(/\s+/)
     .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
@@ -5897,13 +5901,26 @@ export function getDescriptionModelQuery(title, description) {
     // A model under another brand is a different item.
     if (brandBefore && titleBrands.size && !titleBrands.has(brandBefore)) return;
     if (ACCESSORY_AFTER_MODEL.test(words[index + 1] || "")) return;
+    // "B&O A1" under a Bose title: a brand BagSpec doesn't list.
+    const wordBefore = words[index - 1] || "";
+    if (wordBefore.includes("&") && !listingTitle.toLowerCase().includes(wordBefore.toLowerCase())) return;
     // Only a model the seller names as one counts: "Sony WH-XB910N" or
     // "Model # WH-XB910N", not "my son got the XM5".
     const labelled = before.some((w) => /^(?:model|#|no)$/.test(w));
     if (!brandBefore && !labelled) return;
     const seen = candidates.get(token);
+    // Keep the words that make it a different product: "5D Mark II",
+    // "S21 Ultra".
+    const variant = [];
+    for (let next = index + 1; next < words.length && variant.length < 2; next++) {
+      const w = words[next];
+      if (MODEL_VARIANT_WORD.test(w) || /^(?:mark|mk)$/i.test(w) ||
+          (/^(?:mark|mk)$/i.test(words[next - 1]) && /^(?:i{1,3}|iv|v|vi{1,3}|[1-9])$/i.test(w))) {
+        variant.push(w);
+      } else break;
+    }
     candidates.set(token, {
-      raw: seen?.raw || word.replace(/(\d)s$/i, "$1"),
+      raw: seen?.raw || [word.replace(/(\d)s$/i, "$1"), ...variant].join(" "),
       brandWord: seen?.brandWord || (brandBefore ? words[index - 1] : null),
     });
   });
